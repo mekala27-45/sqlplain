@@ -7,7 +7,7 @@
 
 import type { Expr, Query, SelectCore } from "./ast.ts";
 import {
-  columnRefs, conjuncts, joinConjuncts, renderExpr, renderQuery,
+  conjuncts, joinConjuncts, renderExpr, renderQuery,
 } from "./ast.ts";
 import { coreHasAggregate } from "./explain.ts";
 import type { Risk } from "./risks.ts";
@@ -33,8 +33,8 @@ function clone<T>(value: T): T {
   return structuredClone(value);
 }
 
-function sameExpr(a: Expr, b: Expr): boolean {
-  return renderExpr(a).toLowerCase() === renderExpr(b).toLowerCase();
+function sameColumn(a: Expr, b: Expr): boolean {
+  return a.kind === "column" && b.kind === "column" && a.name === b.name && a.table === b.table;
 }
 
 // Transform one expression tree, recording each safe change once per
@@ -52,7 +52,7 @@ function transformExpr(
         const kept = parts.filter((p) => {
           const isTrue = (p.kind === "literal" && (p.value === true || p.value === 1))
             || (p.kind === "binary" && p.op === "=" && p.left.kind === "literal"
-              && renderExpr(p.left) === renderExpr(p.right));
+              && p.left.value !== null && renderExpr(p.left) === renderExpr(p.right));
           if (isTrue) {
             record({
               id: "drop-true-conjunct", title: "Drop the always true condition",
@@ -72,7 +72,8 @@ function transformExpr(
             const b = kept[j];
             if (a.kind === "binary" && b.kind === "binary"
               && a.op === ">=" && b.op === "<="
-              && sameExpr(a.left, b.left)) {
+              && a.right.kind === "literal" && b.right.kind === "literal"
+              && sameColumn(a.left, b.left)) {
               const between: Expr = {
                 kind: "between", expr: a.left, low: a.right, high: b.right, negated: false,
               };
@@ -97,7 +98,7 @@ function transformExpr(
         const parts = flatten(expr).map(recurse);
         const first = parts[0];
         if (parts.length >= 2 && first.kind === "binary" && first.op === "="
-          && parts.every((p) => p.kind === "binary" && p.op === "=" && sameExpr(p.left, first.left)
+          && parts.every((p) => p.kind === "binary" && p.op === "=" && sameColumn(p.left, first.left)
             && p.right.kind === "literal" && p.right.value !== null)) {
           const inList: Expr = {
             kind: "inList", expr: first.left, negated: false,
@@ -120,20 +121,22 @@ function transformExpr(
             : null;
         if (nullSide) {
           const fixed: Expr = {
-            kind: "isNull", expr: recurse(nullSide), negated: expr.op === "<>",
+            kind: "isNull", expr: nullSide, negated: expr.op === "<>",
           };
           record({
             id: "null-comparison-fix", title: "Compare to NULL with IS",
-            rationale: "= NULL is never true. IS NULL is the test that actually finds missing values.",
-            safe: true, applied: true, before: renderExpr(expr), after: renderExpr(fixed),
+            rationale: "Ordinary comparisons to NULL yield unknown. Use an IS test only if changing the rows selected is intended.",
+            safe: false, applied: false, before: renderExpr(expr), after: renderExpr(fixed),
           });
-          return fixed;
+          return expr;
         }
       }
       return { ...expr, left: recurse(expr.left), right: recurse(expr.right) };
     }
     case "unary": {
-      if (expr.op === "NOT" && expr.expr.kind === "unary" && expr.expr.op === "NOT") {
+      if (expr.op === "NOT" && expr.expr.kind === "unary" && expr.expr.op === "NOT"
+        && expr.expr.expr.kind === "binary"
+        && ["=", "<>", "<", ">", "<=", ">=", "AND", "OR"].includes(expr.expr.expr.op)) {
         const inner = recurse(expr.expr.expr);
         record({
           id: "double-negation", title: "Remove the double negation",
@@ -156,10 +159,9 @@ function transformExpr(
         const literal: Expr = { kind: "literal", value: folded, raw: `'${folded}'` };
         record({
           id: "fold-literal-function", title: `Fold ${name}(...) on a literal`,
-          rationale: "The result is known before the query runs, so the call only obscures the compared value.",
-          safe: true, applied: true, before: renderExpr(expr), after: renderExpr(literal),
+          rationale: "Check the database collation and whitespace rules before replacing a function with a literal.",
+          safe: false, applied: false, before: renderExpr(expr), after: renderExpr(literal),
         });
-        return literal;
       }
       return { ...expr, args };
     }
@@ -171,10 +173,9 @@ function transformExpr(
         const literal: Expr = { kind: "literal", value: Number(inner.value), raw: inner.value };
         record({
           id: "fold-literal-cast", title: "Fold the cast on a numeric literal",
-          rationale: "Casting a constant string to a number gives the same constant, written plainly.",
-          safe: true, applied: true, before: renderExpr(expr), after: renderExpr(literal),
+          rationale: "Numeric casts can change precision, range and result type. Check the target dialect before changing this expression.",
+          safe: false, applied: false, before: renderExpr(expr), after: renderExpr(literal),
         });
-        return literal;
       }
       return { ...expr, expr: inner };
     }
@@ -242,17 +243,17 @@ function transformCore(core: SelectCore, record: (s: Suggestion) => void): Selec
   // Comma join with a linking equality in WHERE becomes an explicit
   // inner join. Inner join with that ON predicate keeps exactly the
   // rows the comma form plus WHERE kept.
-  if (next.from) {
+  if (next.from && next.from.joins.length === 1) {
     for (const join of next.from.joins) {
       if (join.type !== "comma" || !next.where) continue;
       const alias = (join.table.alias ?? join.table.name ?? "").toLowerCase();
       const parts = conjuncts(next.where);
       const linkIndex = parts.findIndex((part) => {
         if (part.kind !== "binary" || part.op !== "=") return false;
-        const leftTables = new Set(columnRefs(part.left).map((c) => c.table?.toLowerCase()));
-        const rightTables = new Set(columnRefs(part.right).map((c) => c.table?.toLowerCase()));
-        return (leftTables.has(alias) && [...rightTables].some((t) => t && t !== alias))
-          || (rightTables.has(alias) && [...leftTables].some((t) => t && t !== alias));
+        if (part.left.kind !== "column" || part.right.kind !== "column") return false;
+        const left = part.left.table?.toLowerCase();
+        const right = part.right.table?.toLowerCase();
+        return !!left && !!right && left !== right && (left === alias || right === alias);
       });
       if (linkIndex >= 0) {
         const link = parts[linkIndex];
@@ -273,9 +274,10 @@ function transformCore(core: SelectCore, record: (s: Suggestion) => void): Selec
   // DISTINCT over exactly the grouped columns removes nothing, because
   // grouping already yields one row per combination.
   if (next.distinct && next.groupBy.length > 0 && !coreHasAggregate(next)) {
-    const grouped = new Set(next.groupBy.map((g) => renderExpr(g).toLowerCase()));
-    const selected = next.items.map((i) => renderExpr(i.expr).toLowerCase());
-    if (selected.length === grouped.size && selected.every((s) => grouped.has(s))) {
+    const grouped = new Set(next.groupBy.map((g) => renderExpr(g)));
+    const selected = new Set(next.items.map((i) => renderExpr(i.expr)));
+    if (next.groupBy.every((g) => g.kind === "column") && selected.size === grouped.size
+      && [...selected].every((s) => grouped.has(s))) {
       next.distinct = false;
       record({
         id: "drop-redundant-distinct", title: "Drop DISTINCT over the grouped columns",
@@ -382,18 +384,18 @@ export function suggestRewrites(
   risks: Risk[],
   schema: Schema | null,
 ): RewriteResult {
-  const applied: Suggestion[] = [];
+  const suggestions: Suggestion[] = [];
   const seen = new Set<string>();
   const record = (s: Suggestion): void => {
     const key = `${s.id}|${s.before}`;
     if (seen.has(key)) return;
     seen.add(key);
-    applied.push(s);
+    suggestions.push(s);
   };
   const rewritten = transformQuery(clone(query), record);
-  const rewrittenSql = applied.length > 0 ? renderQuery(rewritten) : null;
+  const rewrittenSql = suggestions.some((s) => s.applied) ? renderQuery(rewritten) : null;
   return {
-    suggestions: [...applied, ...advisorySuggestions(query, risks, schema)],
+    suggestions: [...suggestions, ...advisorySuggestions(query, risks, schema)],
     rewrittenSql,
   };
 }
