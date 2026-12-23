@@ -76,9 +76,14 @@ can use different precision, collation and trimming rules.
 
 The analyzer withholds a full rewrite when the query contains quoted
 identifiers, parameters, intervals, concatenation or numbers that
-could change type or precision. You can still review the individual
-suggestions. A `NATURAL JOIN` is refused because guessing the shared
-columns can change the result.
+could change type or precision. It also keeps edits advisory if rendering
+would drop a comment, hint or three-part name, or change the text that
+supplies a result column name. For example, SQLite can label an expression
+`a+1` and `a + 1` differently. Give the expression an explicit alias
+such as `a+1 AS total` to keep the name stable across formatting changes.
+
+A `NATURAL JOIN` is refused because guessing the shared columns can
+change the result.
 
 Advisory suggestions need intent only the author has, so they are
 reported with a snippet and never applied: adding a LIMIT, expanding a

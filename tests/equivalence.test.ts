@@ -11,11 +11,14 @@ function checkRows(sql: string): string | null {
   try {
     db.exec("CREATE TABLE t(id INTEGER, a INTEGER, b INTEGER)");
     db.exec("INSERT INTO t VALUES (1, 1, 1), (2, 1, 2), (3, NULL, 3)");
-    const expected = db.prepare(sql).all();
+    const original = db.prepare(sql);
+    const expected = original.all();
     const { rewrittenSql } = analyzeSql(sql).rewrites;
     if (rewrittenSql !== null) {
       parseSql(rewrittenSql);
-      assert.deepEqual(db.prepare(rewrittenSql).all(), expected, rewrittenSql);
+      const edited = db.prepare(rewrittenSql);
+      assert.deepEqual(edited.columns(), original.columns(), rewrittenSql);
+      assert.deepEqual(edited.all(), expected, rewrittenSql);
     }
     return rewrittenSql;
   } finally {
@@ -75,3 +78,29 @@ for (const sql of [
     assert.ok(checkRows(sql), "expected a structural rewrite");
   });
 }
+
+test("a rewrite must preserve inferred column names, including in nested projections", () => {
+  for (const sql of [
+    "SELECT a = 1 OR a = 2 FROM t ORDER BY id",
+    "SELECT a+1 FROM t WHERE b = 1 OR b = 2",
+    "SELECT * FROM (SELECT a+1 FROM t WHERE b = 1 OR b = 2) AS sub",
+    "WITH c AS (SELECT a+1 FROM t) SELECT * FROM c WHERE 1 = 1 AND 2 = 2",
+    "SELECT a+1 FROM t WHERE b = 99 OR b = 100",
+  ]) {
+    const { rewrittenSql, suggestions } = analyzeSql(sql).rewrites;
+    assert.equal(rewrittenSql, null, sql);
+    assert.ok(suggestions.some(s => s.id === "or-to-in" || s.id === "drop-true-conjunct"), sql);
+    assert.ok(suggestions.every(s => !s.applied && !s.safe), sql);
+  }
+});
+
+test("stable projection names still allow structural edits", () => {
+  for (const sql of [
+    "SELECT a = 1 OR a = 2 AS flag FROM t ORDER BY id",
+    "SELECT a + 1 FROM t WHERE b = 1 OR b = 2 ORDER BY id",
+    "SELECT a + 1 FROM t WHERE b = 99 OR b = 100 ORDER BY id",
+    "SELECT a+1 AS n FROM t WHERE b = 1 OR b = 2 ORDER BY id",
+  ]) {
+    assert.match(checkRows(sql) ?? "", / IN \(/);
+  }
+});
