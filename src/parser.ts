@@ -315,8 +315,9 @@ class Parser {
       return { expr: { kind: "star", table: null, span: tok.span }, alias: null };
     }
     const expr = this.parseExpr();
+    const span = { ...tok.span, end: this.tokens[this.pos - 1].span.end };
     const alias = this.parseOptionalAlias();
-    return { expr, alias };
+    return { expr, alias, span };
   }
 
   private parseFrom(): FromClause {

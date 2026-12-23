@@ -39,6 +39,8 @@ export interface OrderItem {
 }
 
 export interface SelectItem {
+  // Full source range of the expression, excluding any alias.
+  span?: Span;
   expr: Expr;
   alias: string | null;
 }

@@ -393,6 +393,15 @@ function advisorySuggestions(
   return out;
 }
 
+// Engines can derive a column name from the exact SELECT expression.
+// Even rendering a+1 as a + 1 can break a consumer looking up "a+1".
+function preservesOutputNames(query: Query, source: string): boolean {
+  return collectScopes(query, null).every(({ core }) => core.items.every(({ expr, alias, span }) => {
+    if (alias !== null || expr.kind === "star" || expr.kind === "column") return true;
+    return span !== undefined && source.slice(span.start, span.end) === renderExpr(expr);
+  }));
+}
+
 export function suggestRewrites(
   query: Query,
   risks: Risk[],
@@ -411,12 +420,16 @@ export function suggestRewrites(
   // The AST drops identifier quotes and interval syntax, and JS numbers can
   // lose precision or scale. Concatenation precedence varies by dialect.
   const canRender = suggestions.some((s) => s.applied) && source !== undefined
-    && !tokenize(source).some((t) =>
-      t.kind === "quotedIdentifier" || t.kind === "parameter"
+    && !tokenize(source).some((t, i, tokens) =>
+      // Comments and hints live in the gaps between tokens. The parser
+      // also reduces schema.table.column to table.column for resolution.
+      source.slice(tokens[i - 1]?.span.end ?? 0, t.span.start).trim() !== ""
+      || (t.text === "." && tokens[i - 2]?.text === ".")
+      || t.kind === "quotedIdentifier" || t.kind === "parameter"
       || (t.kind === "keyword" && t.upper === "INTERVAL")
       || (t.kind === "operator" && t.text === "||")
       || (t.kind === "number" && (!Number.isSafeInteger(Number(t.text)) || String(Number(t.text)) !== t.text))
-    );
+    ) && preservesOutputNames(rewritten, source);
   if (!canRender) {
     for (const s of suggestions) {
       if (!s.applied) continue;

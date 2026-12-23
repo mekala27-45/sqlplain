@@ -142,3 +142,19 @@ test("a comma join must link the two local tables", () => {
   const { rewrites } = analyzeSql("SELECT t.id FROM t WHERE EXISTS (SELECT 1 FROM u, v WHERE t.id = v.id)");
   assert.equal(rewrites.rewrittenSql, null);
 });
+
+test("a filter edit cannot discard a comment, hint or schema qualifier", () => {
+  for (const sql of [
+    "/* heading */ SELECT id FROM t WHERE a = 1 OR a = 2",
+    "SELECT /*+ custom */ id FROM t WHERE a = 1 OR a = 2",
+    "SELECT id FROM t WHERE a = 1 OR a = 2 -- trailing",
+    "SELECT main.t.id FROM t WHERE a = 1 OR a = 2",
+    "SELECT id FROM t WHERE main.t.a = 1 OR main.t.a = 2",
+  ]) {
+    const { rewrittenSql, suggestions } = analyzeSql(sql).rewrites;
+    assert.equal(rewrittenSql, null, sql);
+    assert.ok(suggestions.some(s => s.id === "or-to-in" && !s.safe && !s.applied), sql);
+  }
+  const literal = "SELECT id FROM t WHERE name = '--' OR name = '/*';";
+  assert.equal(analyzeSql(literal).rewrites.rewrittenSql, "SELECT id FROM t WHERE name IN ('--', '/*')");
+});
