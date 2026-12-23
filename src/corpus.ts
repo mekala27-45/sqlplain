@@ -3,6 +3,7 @@
 import { lstatSync, readdirSync, readFileSync, type Dirent } from "node:fs";
 import { join, resolve } from "node:path";
 import { analyzeSql } from "./analyze.ts";
+import { decodeUtf8 } from "./input.ts";
 import type { Schema } from "./schema.ts";
 import { SqlRefusal } from "./tokenizer.ts";
 
@@ -23,7 +24,7 @@ function reviewFile(root: string, path: string, schema: Schema | null): FileResu
   try {
     const bytes = readFileSync(join(root, path));
     try {
-      sql = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      sql = decodeUtf8(bytes);
     } catch {
       return { path, status: "error", kind: "encoding" };
     }
