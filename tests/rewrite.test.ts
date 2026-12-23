@@ -11,7 +11,7 @@ test("safe rewrites are applied and the result still parses", () => {
     SAMPLE_SCHEMA,
   );
   assert.ok(analysis.rewrites.rewrittenSql);
-  assert.ok(analysis.rewrites.rewrittenSql.includes("IS NULL"));
+  assert.ok(analysis.rewrites.rewrittenSql.includes("o.customer_id = NULL"));
   assert.ok(analysis.rewrites.rewrittenSql.includes("IN ('paid', 'shipped')"));
   parseSql(analysis.rewrites.rewrittenSql);
 });
@@ -43,13 +43,14 @@ test("range pair becomes between", () => {
   assert.ok(analysis.rewrites.rewrittenSql?.includes("BETWEEN 100 AND 500"));
 });
 
-test("literal function folding keeps the compared value", () => {
+test("literal function folding depends on the database", () => {
   const analysis = analyzeSql(
     "SELECT c.id FROM customers c WHERE lower(c.email) = lower('A@EXAMPLE.COM') "
     + "ORDER BY c.id LIMIT 10",
     SAMPLE_SCHEMA,
   );
-  assert.ok(analysis.rewrites.rewrittenSql?.includes("'a@example.com'"));
+  assert.equal(analysis.rewrites.rewrittenSql, null);
+  assert.ok(analysis.rewrites.suggestions.some(s => s.id === "fold-literal-function" && !s.applied));
 });
 
 test("double negation and true conjunct drop out", () => {
@@ -70,4 +71,44 @@ test("clean query gets no suggestions and no rewrite", () => {
   );
   assert.deepEqual(analysis.rewrites.suggestions, []);
   assert.equal(analysis.rewrites.rewrittenSql, null);
+});
+
+test("NULL comparisons require an explicit choice even when both operands are NULL", () => {
+  for (const predicate of ["price = NULL", "price <> NULL", "NULL = price", "NULL <> price", "NULL = NULL AND id = 1"]) {
+    const { rewrites } = analyzeSql("SELECT id FROM t WHERE " + predicate);
+    const fix = rewrites.suggestions.find(s => s.id === "null-comparison-fix");
+    assert.ok(fix && !fix.applied && !fix.safe);
+    assert.equal(rewrites.rewrittenSql, null);
+  }
+});
+
+test("numeric cast types survive an independent OR rewrite", () => {
+  const { rewrites } = analyzeSql("SELECT CAST('1.5' AS INTEGER) FROM t WHERE id = 1 OR id = 2");
+  assert.ok(rewrites.suggestions.some(s => s.id === "fold-literal-cast" && !s.safe && !s.applied));
+  assert.match(rewrites.rewrittenSql ?? "", /CAST\('1.5' AS INTEGER\)/i);
+});
+
+test("distinct projection cannot omit a grouping key by repeating another key", () => {
+  const { rewrites } = analyzeSql("SELECT DISTINCT id, id FROM t GROUP BY id, price");
+  assert.equal(rewrites.rewrittenSql, null);
+});
+
+test("two calls or two separate parameters cannot be assumed to have one value", () => {
+  for (const predicate of ["random() = 1 OR random() = 2", "? >= 0 AND ? <= 10"]) {
+    assert.equal(analyzeSql("SELECT id FROM t WHERE " + predicate).rewrites.rewrittenSql, null);
+  }
+});
+
+test("range bounds cannot change positional parameter order", () => {
+  const sql = "SELECT id FROM t WHERE price <= ? AND price >= ?";
+  assert.equal(analyzeSql(sql).rewrites.rewrittenSql, null);
+});
+
+test("a scalar under double negation may be coerced to a boolean", () => {
+  assert.equal(analyzeSql("SELECT NOT NOT price FROM t").rewrites.rewrittenSql, null);
+});
+
+test("a predicate referencing a later table stays in the WHERE clause", () => {
+  const sql = "SELECT a.id FROM a, b, c WHERE b.id = c.id AND a.id = b.id";
+  assert.equal(analyzeSql(sql).rewrites.rewrittenSql, null);
 });

@@ -192,18 +192,12 @@
     background: #eafff5; border: 1px solid #b6f0d4; color: #075c3a;
     font-weight: 600;
   }
-  .rewrite-sql {
-    background: #0d1230; color: #d9f7ea; border-radius: 14px;
-    padding: 16px; overflow-x: auto; font-size: 14px; line-height: 1.6;
-    white-space: pre-wrap; word-break: break-word;
-  }
   .suggestion { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; border-bottom: 1px solid var(--line); }
   .suggestion:last-child { border-bottom: none; }
   .suggestion .kind {
     flex: 0 0 auto; font-size: 12px; font-weight: 800; letter-spacing: .08em;
     padding: 4px 10px; border-radius: 999px; text-transform: uppercase;
   }
-  .kind.safe { background: #d8f7e8; color: #075c3a; }
   .kind.advisory { background: #ffe3b3; color: #7a4a00; }
   .suggestion p { margin: 2px 0 0; color: var(--muted); line-height: 1.5; }
   footer { text-align: center; color: var(--muted); padding: 8px 20px 40px; }
@@ -225,7 +219,7 @@
   <div class="hero-inner">
     <span class="eyebrow">SQL explanation assistant</span>
     <h1>sqlplain</h1>
-    <p class="tagline">Paste a SELECT query. Get a plain language summary, clause by clause cards, risk flags with fixes, and rewrites split into safe and advisory.</p>
+    <p class="tagline">Paste a SELECT query. Get a plain language summary, clause by clause cards, risk flags and suggestions to review.</p>
     <div class="badges">
       <span class="badge">Parser built from scratch</span>
       <span class="badge">Joins, CTEs, subqueries, windows</span>
@@ -281,12 +275,8 @@
 
   <section class="card">
     <h2>Rewrite suggestions</h2>
-    <p class="sub">Safe rewrites preserve meaning for every row and NULL pattern. Advisory ones need the author to decide, so they are never applied silently.</p>
+    <p class="sub">This browser preview only suggests edits. Check the intended rows and database dialect before changing a query.</p>
     <div id="suggestionList"></div>
-    <div id="rewrittenWrap" hidden>
-      <h3 style="margin:20px 0 10px">Rewritten query, safe fixes applied</h3>
-      <div class="rewrite-sql" id="rewrittenSql"></div>
-    </div>
   </section>
 </main>
 
@@ -398,7 +388,7 @@ function findRisks(sql) {
   if (/=\s*NULL\b|<>\s*NULL\b|!=\s*NULL\b/i.test(sql)) {
     add("null-comparison", "high", "Comparing to NULL with = or <>",
       "NULL means unknown, so the comparison is never true and the condition matches no rows.",
-      "Write IS NULL or IS NOT NULL instead.");
+      "Check whether you want missing or present values before choosing an IS test.");
   }
   if (/\bNOT\s+IN\s*\(\s*SELECT/i.test(sql)) {
     add("not-in-subquery", "medium", "NOT IN over a subquery",
@@ -459,20 +449,16 @@ function findRisks(sql) {
   return risks;
 }
 
-function suggestions(sql, risks) {
+function suggestions(risks) {
   var out = [];
   var ids = {};
   risks.forEach(function (r) { ids[r.id] = true; });
-  var rewritten = sql;
-  var applied = false;
   if (ids["null-comparison"]) {
-    rewritten = rewritten.replace(/=\s*NULL\b/gi, "IS NULL").replace(/<>\s*NULL\b/gi, "IS NOT NULL");
-    applied = true;
-    out.push({ kind: "safe", title: "Compare to NULL with IS",
-      detail: "= NULL is never true. IS NULL is the test that actually finds missing values." });
+    out.push({ kind: "advisory", title: "Check the intended NULL test",
+      detail: "Use IS NULL or IS NOT NULL only if you intend to change which rows qualify." });
   }
   if (ids["implicit-join"]) {
-    out.push({ kind: "safe", title: "Write the comma join as JOIN ... ON",
+    out.push({ kind: "advisory", title: "Write the comma join as JOIN ... ON",
       detail: "The linking predicate moves next to the join it belongs to, so a filter edit cannot delete it by accident." });
   }
   if (ids["unbounded-result"]) {
@@ -499,7 +485,7 @@ function suggestions(sql, risks) {
     out.push({ kind: "advisory", title: "Filter on the bare column",
       detail: "A range on the column itself is something a plain index can answer." });
   }
-  return { list: out, rewritten: applied ? rewritten : null };
+  return { list: out };
 }
 
 function summarize(sql, risks) {
@@ -541,14 +527,13 @@ function analyze() {
       '<div class="risk high"><span class="pill">refused</span><h3>Unsupported statement</h3>' +
       "<p>Only SELECT queries are explained. A write or schema change needs a different review path.</p></div>";
     document.getElementById("suggestionList").innerHTML = "";
-    document.getElementById("rewrittenWrap").hidden = true;
     setStats(0, 0, 1, 1, 0);
     return;
   }
   status.textContent = "";
   var cards = clauseCards(sql);
   var risks = findRisks(sql);
-  var sugg = suggestions(sql, risks);
+  var sugg = suggestions(risks);
   var cost = risks.reduce(function (sum, r) {
     return sum + ({ high: 25, medium: 12, low: 5, info: 1 })[r.severity];
   }, 0);
@@ -570,18 +555,11 @@ function analyze() {
           '<p class="fix"><strong>Fix:</strong> ' + esc(risk.fix) + "</p></article>";
       }).join("");
   document.getElementById("suggestionList").innerHTML = sugg.list.length === 0
-    ? '<p style="color:var(--muted)">No rewrite suggestions. The query already says what it means.</p>'
+    ? '<p style="color:var(--muted)">No rewrite suggestions from this preview.</p>'
     : sugg.list.map(function (s) {
         return '<div class="suggestion"><span class="kind ' + s.kind + '">' + s.kind + "</span>" +
           "<div><strong>" + esc(s.title) + "</strong><p>" + esc(s.detail) + "</p></div></div>";
       }).join("");
-  var wrap = document.getElementById("rewrittenWrap");
-  if (sugg.rewritten) {
-    wrap.hidden = false;
-    document.getElementById("rewrittenSql").textContent = sugg.rewritten;
-  } else {
-    wrap.hidden = true;
-  }
 }
 
 function setStats(score, clauses, risks, high, rewrites) {

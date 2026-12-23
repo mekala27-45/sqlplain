@@ -58,7 +58,7 @@ export const EVAL_CASES: EvalCase[] = [
     useSchema: true, expectedRisks: ["cast-on-column", "function-on-column"],
   },
   {
-    name: "null comparison rewritten",
+    name: "null comparison advisory",
     sql: "SELECT o.id FROM orders o WHERE o.customer_id = NULL ORDER BY o.id LIMIT 10",
     useSchema: true, expectedRisks: ["null-comparison"],
     expectedSuggestions: ["null-comparison-fix"],

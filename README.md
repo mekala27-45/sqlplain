@@ -65,13 +65,14 @@ severity. It is a review triage number, not a performance prediction.
 
 ## Safe rewrites versus advisory suggestions
 
-Safe rewrites preserve meaning for every row and every NULL pattern, so
-they are applied to the parsed tree and rendered as one rewritten
-query: `= NULL` becomes IS NULL, OR equality chains become IN lists,
-range pairs become BETWEEN, comma joins with a linking predicate become
-explicit JOIN ... ON, redundant DISTINCT over grouped columns drops
-out, double negations and always true conditions disappear, and
-functions or casts over literals fold to the constant.
+The TypeScript analyzer can collapse equality chains on one column into
+IN lists, combine inclusive ranges into BETWEEN and move a linking
+predicate to an explicit join. Review the rendered SQL in your dialect.
+
+Changing `price = NULL` to `price IS NULL` changes which rows qualify.
+The analyzer suggests that change without applying it. Literal casts and
+case or whitespace transformations also stay advisory because the database
+can use different precision, collation and trimming rules.
 
 Advisory suggestions need intent only the author has, so they are
 reported with a snippet and never applied: adding a LIMIT, expanding a
