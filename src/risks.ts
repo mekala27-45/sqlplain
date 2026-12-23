@@ -13,7 +13,8 @@ import { coreHasAggregate } from "./explain.ts";
 import type { CoreScope } from "./scope.ts";
 import { collectScopes, resolveColumn } from "./scope.ts";
 import type { Schema, TypeCategory } from "./schema.ts";
-import { typeCategory } from "./schema.ts";
+import { castSignature, typeCategory } from "./schema.ts";
+import { tokenize } from "./tokenizer.ts";
 
 export type Severity = "high" | "medium" | "low" | "info";
 
@@ -92,7 +93,44 @@ function literalCategory(expr: Expr): TypeCategory | null {
   return null;
 }
 
-function checkScope(scope: CoreScope, schema: Schema | null, risks: Risk[]): void {
+// Only the direct operand of a lookup can match. An indexed lower(email)
+// inside trim(lower(email)) or an unrelated branch must still be reviewed.
+function indexedLookups(scope: CoreScope): Set<Expr> {
+  const matches = new Set<Expr>();
+  const refs = scopeRefs(scope.core);
+  if (refs.length !== scope.aliases.size || refs.some((ref) => ref.name?.includes("."))) return matches;
+  const unknownShape = [...scope.aliases.values()].some((info) => !info.columns);
+
+  function check(node: Expr, value: Expr): void {
+    if (value.kind !== "parameter" && !(value.kind === "literal" && value.value !== null)) return;
+    if (node.kind !== "function" && node.kind !== "cast") return;
+    if (node.kind === "function" && (node.distinct || node.args.length !== 1)) return;
+    const col = node.kind === "cast" ? node.expr : node.args[0];
+    if (col.kind !== "column") return;
+    if (col.table ? !scope.aliases.has(col.table.toLowerCase()) : unknownShape) return;
+    const result = resolveColumn(scope, col.table, col.name);
+    if (result.status !== "resolved") return;
+    const indexes = result.matches[0].info.table?.expressionIndexes;
+    const name = node.kind === "cast" ? castSignature(node.typeName) : node.name.toLowerCase();
+    if (indexes?.some((index) => index.column === col.name.toLowerCase()
+      && index.kind === node.kind && index.name === name)) matches.add(node);
+  }
+
+  function visit(expr: Expr): void {
+    if (expr.kind !== "binary") return;
+    if (expr.op === "AND" || expr.op === "OR") {
+      visit(expr.left);
+      visit(expr.right);
+    } else if (["=", "<", ">", "<=", ">="].includes(expr.op)) {
+      check(expr.left, expr.right);
+      check(expr.right, expr.left);
+    }
+  }
+  if (scope.core.where) visit(scope.core.where);
+  return matches;
+}
+
+function checkScope(scope: CoreScope, schema: Schema | null, risks: Risk[], matchIndexes: boolean): void {
   const { core, query, label } = scope;
   const add = (risk: Omit<Risk, "scope">): void => {
     risks.push({ ...risk, scope: label });
@@ -314,6 +352,7 @@ function checkScope(scope: CoreScope, schema: Schema | null, risks: Risk[]): voi
   }
 
   // Predicate level checks.
+  const indexed = matchIndexes ? indexedLookups(scope) : null;
   for (const { expr, clause } of predicateExprs(core)) {
     walkExpr(expr, (node) => {
       if (node.kind === "binary" && ["=", "<>", "<", "<=", ">", ">="].includes(node.op)) {
@@ -380,20 +419,20 @@ function checkScope(scope: CoreScope, schema: Schema | null, risks: Risk[]): voi
       }
       if (node.kind === "function" && !AGGREGATES.has(node.name.toLowerCase())) {
         const wrapsColumn = node.args.some((a) => columnRefs(a).length > 0);
-        if (wrapsColumn) {
+        if (wrapsColumn && !indexed?.has(node)) {
           add({
             id: "function-on-column", severity: "medium", clause,
             evidence: renderExpr(node),
-            message: `${node.name}(...) wraps a column inside a filter. A plain index on the column cannot answer it, so matching rows are found by scanning.`,
+            message: `${node.name}(...) wraps a column inside a filter. A plain index on the column may not cover this expression.`,
             fix: "Rewrite as a range on the bare column where possible, or add a functional index on the same expression.",
           });
         }
       }
-      if (node.kind === "cast" && columnRefs(node.expr).length > 0) {
+      if (node.kind === "cast" && !indexed?.has(node) && columnRefs(node.expr).length > 0) {
         add({
           id: "cast-on-column", severity: "medium", clause,
           evidence: renderExpr(node),
-          message: "Casting the column inside a filter forces a conversion per row and usually defeats a plain index on that column.",
+          message: "Casting the filtered column may prevent a lookup on a plain index.",
           fix: "Cast the compared value instead, or store the column in the type being filtered on.",
         });
       }
@@ -669,10 +708,16 @@ function checkScope(scope: CoreScope, schema: Schema | null, risks: Risk[]): voi
   }
 }
 
-export function findRisks(query: Query, schema: Schema | null): Risk[] {
+export function findRisks(query: Query, schema: Schema | null, source?: string): Risk[] {
   const scopes = collectScopes(query, schema);
   const risks: Risk[] = [];
-  for (const scope of scopes) checkScope(scope, schema, risks);
+  // Identifier quotes and the first component of a three-part column
+  // reference are lost in the AST. Keep warnings when identity is uncertain.
+  const matchIndexes = !!schema && !!source
+    && [...schema.tables.values()].some((t) => t.expressionIndexes?.length)
+    && !tokenize(source).some((t, i, tokens) =>
+      t.kind === "quotedIdentifier" || (t.text === "." && tokens[i - 2]?.text === "."));
+  for (const scope of scopes) checkScope(scope, schema, risks, matchIndexes);
 
   // Correlated subqueries: an inner scope referencing an outer alias.
   for (const scope of scopes) {

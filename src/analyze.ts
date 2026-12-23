@@ -26,7 +26,7 @@ export interface Analysis {
 export function analyzeSql(sql: string, schema: Schema | null = null): Analysis {
   const query = parseSql(sql);
   const explanation = explainQuery(query, schema);
-  const risks = findRisks(query, schema);
+  const risks = findRisks(query, schema, sql);
   const rewrites = suggestRewrites(query, risks, schema, sql);
   return {
     sql,

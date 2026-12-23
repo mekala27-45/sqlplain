@@ -5,6 +5,7 @@
 // one to many join. The schema is a plain JSON document the caller owns;
 // nothing is fetched from a database.
 
+import { AGGREGATES } from "./ast.ts";
 import { SqlRefusal } from "./tokenizer.ts";
 
 export type TypeCategory = "numeric" | "string" | "boolean" | "date" | "timestamp" | "unknown";
@@ -16,10 +17,17 @@ export interface ColumnInfo {
   nullable: boolean;
 }
 
+export interface ExpressionIndex {
+  column: string;
+  kind: "function" | "cast";
+  name: string;
+}
+
 export interface TableInfo {
   name: string;
   columns: Map<string, ColumnInfo>;
   primaryKey: string[];
+  expressionIndexes?: ExpressionIndex[];
 }
 
 export interface Relationship {
@@ -73,6 +81,36 @@ function parseColumn(table: string, name: string, raw: unknown): ColumnInfo {
   fail(`column ${table}.${name} must be a type string or an object with a type.`);
 }
 
+// Keep type spelling, including case and size. For instance, SQLite
+// can distinguish CAST(id AS TEXT) from CAST(id AS text) in an index.
+export function castSignature(name: string): string {
+  return name.trim().replace(/\s+/g, " ").replace(/\s*([(),])\s*/g, "$1");
+}
+
+function parseIndexes(table: string, columns: Map<string, ColumnInfo>, raw: unknown): ExpressionIndex[] {
+  if (!Array.isArray(raw)) fail(`${table}.expressionIndexes must be an array.`);
+  return raw.map((entry, i): ExpressionIndex => {
+    const path = `${table}.expressionIndexes[${i}]`;
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)
+      || Object.keys(entry).length !== 2 || typeof entry.column !== "string") {
+      fail(path + " needs a column and exactly one function or cast.");
+    }
+    const column = entry.column.toLowerCase();
+    if (!column || !columns.has(column)) fail(path + " must reference a declared column.");
+    if (typeof entry.function === "string" && /^[a-z_][a-z0-9_]*$/i.test(entry.function)
+      && !AGGREGATES.has(entry.function.toLowerCase())) {
+      return { column, kind: "function", name: entry.function.toLowerCase() };
+    }
+    if (typeof entry.cast === "string") {
+      const name = castSignature(entry.cast);
+      if (/^[a-z_][a-z0-9_]*(?: (?:precision|varying|with|without|time|zone))*(?:\(\d+(?:,\d+)?\))?$/i.test(name)) {
+        return { column, kind: "cast", name };
+      }
+    }
+    fail(path + " needs a simple function name or cast target.");
+  });
+}
+
 // Accepted shape:
 // {
 //   "tables": {
@@ -104,6 +142,9 @@ export function parseSchema(raw: unknown): Schema {
     const columnsRaw = (obj.columns && typeof obj.columns === "object")
       ? obj.columns as Record<string, unknown>
       : obj;
+    if (columnsRaw === obj && Array.isArray(obj.expressionIndexes)) {
+      fail(`${tableName}.expressionIndexes requires a separate columns object.`);
+    }
     const columns = new Map<string, ColumnInfo>();
     for (const [colName, colRaw] of Object.entries(columnsRaw)) {
       if (colName === "primaryKey" && columnsRaw === obj) continue;
@@ -117,9 +158,11 @@ export function parseSchema(raw: unknown): Schema {
         if (!columns.has(key)) fail(`primary key column ${tableName}.${key} is not declared.`);
       }
     }
-    tables.set(tableName.toLowerCase(), {
-      name: tableName.toLowerCase(), columns, primaryKey,
-    });
+    const table: TableInfo = { name: tableName.toLowerCase(), columns, primaryKey };
+    if (columnsRaw !== obj && obj.expressionIndexes !== undefined) {
+      table.expressionIndexes = parseIndexes(tableName, columns, obj.expressionIndexes);
+    }
+    tables.set(table.name, table);
   }
   if (tables.size === 0) fail("no tables declared.");
 
