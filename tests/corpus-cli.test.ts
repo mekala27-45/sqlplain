@@ -95,3 +95,56 @@ test("empty and missing directories and invalid arguments fail as usage or file 
   run(1, dir, "--schema", "--strict");
   run(1, dir, dir);
 });
+
+function explain(expected: number, args: string[], input: string | Uint8Array = ""): string {
+  const result = spawnSync(process.execPath, [cli, "explain", ...args], { input, encoding: "utf8" });
+  assert.ifError(result.error);
+  assert.equal(result.status, expected, result.stderr || result.stdout);
+  if (expected === 1) assert.equal(result.stdout, "");
+  return result.stdout;
+}
+
+test("BOM-prefixed files, stdin and schemas give the same strict verdict", (t) => {
+  const dir = directory(t);
+  const file = join(dir, "query.sql");
+  const schema = join(dir, "schema.json");
+  const sql = "\uFEFFSELECT o.missing FROM orders o ORDER BY o.id LIMIT 5";
+  writeFileSync(file, sql);
+  writeFileSync(schema, '\uFEFF{"tables":{"orders":{"columns":{"id":"bigint"}}}}');
+  const options = ["--schema", schema, "--strict", "--format", "json"];
+  const report = JSON.parse(run(3, dir, ...options));
+  assert.deepEqual(report.files[0].riskIds, ["unknown-column"]);
+  const output = explain(3, [file, ...options]);
+  assert.equal(explain(3, options, sql), output);
+  assert.equal(explain(3, ["--sql", sql, ...options]), output);
+  assert.equal(JSON.parse(output).score, report.files[0].score);
+  writeFileSync(file, "\uFEFFDELETE FROM orders");
+  run(2, dir, ...options);
+  explain(2, [file, ...options]);
+});
+
+test("invalid UTF-8 inside a SQL literal or schema key is a file error", (t) => {
+  const dir = directory(t);
+  const file = join(dir, "query.sql");
+  const schema = join(dir, "schema.json");
+  const invalid = (left: string, right: string) =>
+    Buffer.concat([Buffer.from(left), Buffer.from([0xff]), Buffer.from(right)]);
+  const sql = invalid("SELECT '", "' AS label");
+  writeFileSync(file, sql);
+  assert.equal(JSON.parse(run(1, dir, "--format", "json")).files[0].kind, "encoding");
+  explain(1, [file]);
+  explain(1, ["-"], sql);
+
+  writeFileSync(file, "SELECT id FROM orders ORDER BY id LIMIT 1");
+  writeFileSync(schema, invalid('{"tables":{"orders":{"columns":{"id":"bigint","', '":"text"}}}}'));
+  run(1, dir, "--schema", schema, "--strict");
+  explain(1, [file, "--schema", schema, "--strict"]);
+});
+
+test("explain rejects a missing option value before falling back to stdin", () => {
+  for (const option of ["--sql", "--schema", "--format"]) {
+    explain(1, [option], clean);
+    explain(1, [option, "--strict"], clean);
+  }
+  explain(0, ["--sql", "-- comment\nSELECT 1"]);
+});

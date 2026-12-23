@@ -138,6 +138,11 @@ Exit codes: 0 explained, 1 usage or file error, 2 query refused, 3
 high severity risk found under `--strict`, which makes the strict mode
 usable as a review gate in a script.
 
+Both commands read SQL files and JSON schemas as UTF-8. Standard input
+for `explain` follows the same rule. A leading BOM is accepted on these
+inputs and on inline SQL. Malformed bytes or a missing option value
+return exit code 1.
+
 ## Review a directory
 
 Run `corpus` to triage one SELECT per file, including queries in

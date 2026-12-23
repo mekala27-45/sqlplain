@@ -6,6 +6,7 @@
 
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { decodeUtf8 } from "./input.ts";
 import { corpusExitCode, renderCorpus, reviewCorpus } from "./corpus.ts";
 import { analysisToJson, analyzeSql, renderMarkdownReport, renderTextReport } from "./analyze.ts";
 import { renderEvaluation, runEvaluation } from "./evaluate.ts";
@@ -63,6 +64,14 @@ interface ExplainOptions {
   strict: boolean;
 }
 
+function optionValue(arg: string, value: string | undefined): string {
+  // Inline SQL can start with a line comment followed by a query.
+  if (!value || (value.startsWith("--") && !(arg === "--sql" && value.includes("\n")))) {
+    throw new Error(`Missing value for ${arg}.`);
+  }
+  return value;
+}
+
 export function parseExplainArgs(args: string[]): ExplainOptions {
   let sql: string | null = null;
   let file: string | null = null;
@@ -72,18 +81,15 @@ export function parseExplainArgs(args: string[]): ExplainOptions {
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
     if (arg === "--sql") {
-      sql = args[i + 1] ?? null;
-      i += 1;
+      sql = optionValue(arg, args[++i]).replace(/^\uFEFF/, "");
     } else if (arg === "--schema") {
-      schemaPath = args[i + 1] ?? null;
-      i += 1;
+      schemaPath = optionValue(arg, args[++i]);
     } else if (arg === "--format") {
-      const value = args[i + 1] ?? "";
+      const value = optionValue(arg, args[++i]);
       if (value !== "text" && value !== "json" && value !== "markdown") {
         throw new Error(`Unknown format ${value}. Use text, json, or markdown.`);
       }
       format = value;
-      i += 1;
     } else if (arg === "--strict") {
       strict = true;
     } else if (arg === "-") {
@@ -95,11 +101,7 @@ export function parseExplainArgs(args: string[]): ExplainOptions {
     }
   }
   if (sql === null) {
-    if (file === null || file === "-") {
-      sql = readFileSync(0, "utf8");
-    } else {
-      sql = readFileSync(file, "utf8");
-    }
+    sql = decodeUtf8(readFileSync(file === null || file === "-" ? 0 : file));
   }
   return { sql, schemaPath, format, strict };
 }
@@ -107,7 +109,7 @@ export function parseExplainArgs(args: string[]): ExplainOptions {
 export function cmdExplain(args: string[]): number {
   const options = parseExplainArgs(args);
   const schema = options.schemaPath
-    ? parseSchemaJson(readFileSync(options.schemaPath, "utf8"))
+    ? parseSchemaJson(decodeUtf8(readFileSync(options.schemaPath)))
     : null;
   const analysis = analyzeSql(options.sql, schema);
   if (options.format === "json") {
@@ -139,8 +141,7 @@ export function cmdCorpus(args: string[]): number {
     if (arg === "--strict") {
       strict = true;
     } else if (arg === "--format" || arg === "--schema") {
-      const value = args[++i];
-      if (!value || value.startsWith("--")) throw new Error(`Missing value for ${arg}.`);
+      const value = optionValue(arg, args[++i]);
       if (arg === "--schema") schemaPath = value;
       else if (value === "text" || value === "json") format = value;
       else throw new Error("Use text or json for corpus output.");
@@ -153,7 +154,7 @@ export function cmdCorpus(args: string[]): number {
   let schema = null;
   if (schemaPath) {
     try {
-      schema = parseSchemaJson(readFileSync(schemaPath, "utf8"));
+      schema = parseSchemaJson(decodeUtf8(readFileSync(schemaPath)));
     } catch {
       throw new Error("Cannot read or parse the corpus schema.");
     }
