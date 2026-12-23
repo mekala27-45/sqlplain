@@ -148,3 +148,19 @@ test("explain rejects a missing option value before falling back to stdin", () =
   }
   explain(0, ["--sql", "-- comment\nSELECT 1"]);
 });
+
+test("strict explain and corpus agree on a missing sort key", (t) => {
+  const dir = directory(t);
+  const file = join(dir, "query.sql");
+  const schema = join(dir, "schema.json");
+  writeFileSync(file, "SELECT o.id FROM orders o ORDER BY o.missing LIMIT 10");
+  writeFileSync(schema, '{"tables":{"orders":{"columns":{"id":"bigint"}}}}');
+  const args = ["--schema", schema, "--strict", "--format", "json"];
+  const single = JSON.parse(explain(3, [file, ...args]));
+  const batch = JSON.parse(run(3, dir, ...args));
+  assert.equal(single.risks[0].clause, "ORDER BY");
+  assert.equal(single.risks[0].evidence, "o.missing");
+  assert.equal(batch.files[0].score, single.score);
+  assert.deepEqual(batch.files[0].riskIds, ["unknown-column"]);
+  assert.doesNotMatch(JSON.stringify(batch), /o\.missing/);
+});

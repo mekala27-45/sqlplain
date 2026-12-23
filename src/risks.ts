@@ -131,10 +131,45 @@ function checkScope(scope: CoreScope, schema: Schema | null, risks: Risk[]): voi
 
   // Column resolution with a schema or known CTE and subquery shapes.
   const reportedColumns = new Set<string>();
-  for (const { expr, clause } of allClauseExprs(core)) {
+  const expressions = allClauseExprs(core);
+  const sortNames = new Set<string>();
+  if (query.orderBy.length) {
+    if (!query.setOp) {
+      // An explicit alias can disambiguate a bare sort key. Selecting
+      // o.id alone can still leave ORDER BY id ambiguous in a join.
+      for (const { alias } of core.items) {
+        if (alias) sortNames.add(alias.toLowerCase());
+      }
+      for (const { expr } of query.orderBy) expressions.push({ expr, clause: "ORDER BY" });
+    } else {
+      // A combined result has no single input scope. Check simple names
+      // only when every projection is known. Some engines also accept
+      // output names from later branches, so allow those as well.
+      let known = true;
+      for (let branch: Query | undefined = query; branch; branch = branch.setOp?.right) {
+        for (const { alias, expr } of branch.core.items) {
+          const name = alias ?? (expr.kind === "column" ? expr.name : null);
+          if (name) sortNames.add(name.toLowerCase());
+          else known = false;
+        }
+      }
+      for (const { expr } of query.orderBy) {
+        if (known && expr.kind === "column" && !expr.table && !sortNames.has(expr.name.toLowerCase())) {
+          add({
+            id: "unknown-column", severity: "high", clause: "ORDER BY",
+            evidence: expr.name,
+            message: `No branch of the set operation projects a column named ${expr.name}.`,
+            fix: "Order by a result column or give the selected expression an explicit alias.",
+          });
+        }
+      }
+    }
+  }
+  for (const { expr, clause } of expressions) {
     for (const ref of columnRefs(expr)) {
       const key = `${clause}:${ref.table ?? ""}.${ref.name}`.toLowerCase();
       if (reportedColumns.has(key)) continue;
+      if (clause === "ORDER BY" && !ref.table && sortNames.has(ref.name.toLowerCase())) continue;
       // A bare name matching a select alias in GROUP BY or HAVING is a
       // reference to the output column in most dialects.
       if (!ref.table && (clause === "GROUP BY" || clause === "HAVING")

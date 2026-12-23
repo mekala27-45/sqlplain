@@ -63,6 +63,13 @@ evidence text, why it matters, and the fix.
 A risk score from 0 to 100 summarizes the findings, weighted by
 severity. It is a review triage number, not a performance prediction.
 
+Column checks include `ORDER BY`. A bare sort key can refer to an explicit
+output alias. A qualified key such as `o.placed_at` is checked against
+the input table when its columns are known. For a combined result such
+as `UNION ALL`, the reviewer checks simple names only when all branches
+have explicit output names. It accepts a name from any branch because
+engines differ on which aliases they allow.
+
 ## Safe rewrites versus advisory suggestions
 
 The TypeScript analyzer can collapse equality chains on one column into

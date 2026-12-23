@@ -86,3 +86,41 @@ test("every risk carries evidence, message, and fix", () => {
     assert.ok(risk.fix.length > 10, risk.id);
   }
 });
+
+test("ORDER BY checks sort expressions against the current query's tables", () => {
+  for (const key of ["o.missing", "lower(o.missing)", "missing", "unknown_alias.id"]) {
+    const sql = `SELECT o.id FROM orders o ORDER BY ${key} DESC LIMIT 10`;
+    const result = analyzeSql(sql, SAMPLE_SCHEMA);
+    const risk = result.risks.find(r => r.id === "unknown-column");
+    assert.equal(risk?.clause, "ORDER BY", key);
+    assert.equal(risk?.severity, "high", key);
+  }
+  assert.deepEqual(riskIds("SELECT o.id FROM orders o ORDER BY o.future_column LIMIT 10", false), []);
+  assert.ok(riskIds("SELECT o.id FROM orders o ORDER BY x.id LIMIT 10", false).includes("unknown-column"));
+});
+
+test("ORDER BY resolves explicit aliases before input columns", () => {
+  const from = " FROM orders o JOIN customers c ON o.customer_id = c.id ";
+  for (const [selection, key] of [["o.id AS sale", "SALE"], ["o.id AS id", "id"], ["o.id", "1"],
+    ["c.name", "o.placed_at"], ["c.name AS label", "lower(label)"]]) {
+    assert.deepEqual(riskIds("SELECT " + selection + from + "ORDER BY " + key + " LIMIT 10"), []);
+  }
+  for (const selection of ["c.name", "o.id"]) {
+    assert.ok(riskIds("SELECT " + selection + from + "ORDER BY id LIMIT 10").includes("ambiguous-column"));
+  }
+  assert.ok(riskIds("SELECT o.id AS sortkey" + from + "ORDER BY c.sortkey LIMIT 10").includes("unknown-column"));
+});
+
+test("a combined sort uses the set output and a nested query has its own ORDER BY scope", () => {
+  const combined = "SELECT id AS item FROM orders UNION ALL SELECT id FROM customers ORDER BY ";
+  assert.deepEqual(riskIds(combined + "item LIMIT 10"), []);
+  assert.deepEqual(riskIds(combined + "1 LIMIT 10"), []);
+  assert.ok(riskIds(combined + "status LIMIT 10").includes("unknown-column"));
+  assert.deepEqual(riskIds(combined + "id LIMIT 10"), []);
+  assert.ok(!riskIds("SELECT * FROM orders UNION ALL SELECT * FROM orders ORDER BY status LIMIT 10")
+    .includes("unknown-column"));
+  const nested = "SELECT s.id FROM (SELECT id FROM orders ORDER BY missing LIMIT 1) s ORDER BY s.id LIMIT 1";
+  const risk = analyzeSql(nested, SAMPLE_SCHEMA).risks.find(r => r.id === "unknown-column");
+  assert.equal(risk?.clause, "ORDER BY");
+  assert.match(risk?.scope ?? "", /Subquery s/);
+});
