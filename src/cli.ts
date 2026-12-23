@@ -1,10 +1,12 @@
 // Command line interface.
-// Commands: demo, eval, explain. Explain reads SQL from a file, from
+// Commands: demo, eval, explain, corpus. Explain reads SQL from a file, from
 // --sql, or from standard input, with an optional JSON schema for
 // column resolution and type checks. Nothing here opens a database
 // connection; the query is read, never run.
 
 import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { corpusExitCode, renderCorpus, reviewCorpus } from "./corpus.ts";
 import { analysisToJson, analyzeSql, renderMarkdownReport, renderTextReport } from "./analyze.ts";
 import { renderEvaluation, runEvaluation } from "./evaluate.ts";
 import { parseSchemaJson, SAMPLE_SCHEMA } from "./schema.ts";
@@ -119,12 +121,55 @@ export function cmdExplain(args: string[]): number {
   return 0;
 }
 
+export function cmdCorpus(args: string[]): number {
+  let directory: string | undefined;
+  let schemaPath: string | undefined;
+  let format: "text" | "json" = "text";
+  let strict = false;
+  const seen = new Set<string>();
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    if (!arg.startsWith("-")) {
+      if (directory !== undefined) throw new Error("Provide one SQL directory.");
+      directory = arg;
+      continue;
+    }
+    if (seen.has(arg)) throw new Error("Duplicate corpus option.");
+    seen.add(arg);
+    if (arg === "--strict") {
+      strict = true;
+    } else if (arg === "--format" || arg === "--schema") {
+      const value = args[++i];
+      if (!value || value.startsWith("--")) throw new Error(`Missing value for ${arg}.`);
+      if (arg === "--schema") schemaPath = value;
+      else if (value === "text" || value === "json") format = value;
+      else throw new Error("Use text or json for corpus output.");
+    } else {
+      throw new Error("Unknown corpus option. Use --schema, --format or --strict.");
+    }
+  }
+  if (!directory) throw new Error("Provide a directory containing .sql files.");
+
+  let schema = null;
+  if (schemaPath) {
+    try {
+      schema = parseSchemaJson(readFileSync(schemaPath, "utf8"));
+    } catch {
+      throw new Error("Cannot read or parse the corpus schema.");
+    }
+  }
+  const report = reviewCorpus(directory, schema);
+  console.log(format === "json" ? JSON.stringify(report, null, 2) : renderCorpus(report));
+  return corpusExitCode(report, strict);
+}
+
 const USAGE = [
   "sqlplain: plain language SQL explanation with risk flags and safe rewrites",
   "",
   "Usage:",
   "  node src/cli.ts demo",
   "  node src/cli.ts eval",
+  "  node src/cli.ts corpus <directory> [--schema file.json] [--format text|json] [--strict]",
   "  node src/cli.ts explain [query.sql] [--schema schema.json]",
   "                          [--format text|json|markdown] [--strict]",
   "  node src/cli.ts explain --sql \"SELECT ...\"",
@@ -139,6 +184,7 @@ export function main(argv: string[]): number {
   try {
     if (command === "demo") return cmdDemo();
     if (command === "eval") return cmdEval();
+    if (command === "corpus") return cmdCorpus(rest);
     if (command === "explain") return cmdExplain(rest);
     console.log(USAGE);
     return command === undefined || command === "help" || command === "--help" ? 0 : 1;
@@ -154,7 +200,7 @@ export function main(argv: string[]): number {
 }
 
 const invokedDirectly = process.argv[1]
-  && import.meta.url === new URL(`file://${process.argv[1]}`).href;
+  && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (invokedDirectly) {
   process.exitCode = main(process.argv.slice(2));
 }

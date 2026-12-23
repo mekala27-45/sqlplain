@@ -138,6 +138,34 @@ Exit codes: 0 explained, 1 usage or file error, 2 query refused, 3
 high severity risk found under `--strict`, which makes the strict mode
 usable as a review gate in a script.
 
+## Review a directory
+
+Run `corpus` to triage one SELECT per file, including queries in
+subdirectories. Run `explain` on an individual file to see the full
+clause breakdown, evidence and suggested edits.
+
+```bash
+node src/cli.ts corpus examples --schema examples/schema.json
+node src/cli.ts corpus examples --format json --strict
+node src/cli.ts explain examples/risky.sql --schema examples/schema.json
+```
+
+The report shows the lowest scores first. Each query starts at 100
+and loses points for findings. Equal scores sort by relative path in
+UTF-16 code unit order. Refused and unreadable files appear after the
+ranked queries, without a fabricated score. Each file contributes at
+most one to the high-risk count, even if several rules fire.
+
+The scanner reads regular UTF-8 `.sql` files, including `.SQL`, and
+skips symbolic links. Reports include relative paths and rule IDs.
+They omit SQL text, literals and parser messages. File names remain
+visible, so choose the audience for your report accordingly.
+
+The command finishes the scan before choosing an exit code. An empty
+scan, file error or unreadable directory returns 1. Otherwise, any
+refused query returns 2. With `--strict`, any high-severity finding
+then returns 3. All other completed scans return 0.
+
 ## Verify
 
 ```bash
@@ -170,7 +198,8 @@ examples. The reviewer never executes the SQL you supply.
   advisory suggestions separately.
 - `src/schema.ts` validates the optional schema document.
 - `src/evaluate.ts` runs the labeled cases as a gate.
-- `src/cli.ts` wires demo, eval, and explain commands.
+- `src/corpus.ts` ranks directory results and records unreviewed files.
+- `src/cli.ts` wires demo, eval, explain and corpus commands.
 
 More detail in [docs/architecture.md](docs/architecture.md).
 
@@ -192,5 +221,3 @@ More detail in [docs/architecture.md](docs/architecture.md).
 - Index declarations in the schema so function and cast flags can check
   for a matching functional index before firing.
 - GROUP BY ROLLUP and GROUPING SETS support.
-- A corpus mode that explains every query in a directory and ranks the
-  riskiest files for review.
