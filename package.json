@@ -1,0 +1,15 @@
+{
+  "name": "sqlplain",
+  "version": "0.1.0",
+  "description": "Plain language SQL explanation with clause cards, risk flags, and safe rewrite suggestions.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "demo": "node src/cli.ts demo",
+    "eval": "node src/cli.ts eval",
+    "test": "node --test"
+  }
+}

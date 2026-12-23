@@ -1,0 +1,399 @@
+// Rewrite suggestions with a hard line between safe and advisory.
+// Safe rewrites preserve meaning for every row and every NULL pattern,
+// so they are applied to a cloned tree and rendered as one rewritten
+// query. Advisory rewrites need intent only the author has, such as a
+// row cap or whether unmatched left join rows should survive, so they
+// are reported with a snippet and never applied silently.
+
+import type { Expr, Query, SelectCore } from "./ast.ts";
+import {
+  columnRefs, conjuncts, joinConjuncts, renderExpr, renderQuery,
+} from "./ast.ts";
+import { coreHasAggregate } from "./explain.ts";
+import type { Risk } from "./risks.ts";
+import { collectScopes } from "./scope.ts";
+import type { Schema } from "./schema.ts";
+
+export interface Suggestion {
+  id: string;
+  title: string;
+  rationale: string;
+  safe: boolean;
+  applied: boolean;
+  before: string;
+  after: string;
+}
+
+export interface RewriteResult {
+  suggestions: Suggestion[];
+  rewrittenSql: string | null;
+}
+
+function clone<T>(value: T): T {
+  return structuredClone(value);
+}
+
+function sameExpr(a: Expr, b: Expr): boolean {
+  return renderExpr(a).toLowerCase() === renderExpr(b).toLowerCase();
+}
+
+// Transform one expression tree, recording each safe change once per
+// rule so the suggestion list stays readable on wide predicates.
+function transformExpr(
+  expr: Expr,
+  record: (s: Suggestion) => void,
+): Expr {
+  const recurse = (e: Expr): Expr => transformExpr(e, record);
+
+  switch (expr.kind) {
+    case "binary": {
+      if (expr.op === "AND") {
+        const parts = conjuncts(expr).map(recurse);
+        const kept = parts.filter((p) => {
+          const isTrue = (p.kind === "literal" && (p.value === true || p.value === 1))
+            || (p.kind === "binary" && p.op === "=" && p.left.kind === "literal"
+              && renderExpr(p.left) === renderExpr(p.right));
+          if (isTrue) {
+            record({
+              id: "drop-true-conjunct", title: "Drop the always true condition",
+              rationale: "AND TRUE never changes which rows survive, and it often marks a join predicate that was deleted.",
+              safe: true, applied: true, before: renderExpr(expr),
+              after: renderExpr(joinConjuncts(parts.filter((x) => x !== p)) ?? p),
+            });
+          }
+          return !isTrue;
+        });
+        // Range pair on one column becomes BETWEEN, which is inclusive
+        // on both ends exactly like the pair it replaces.
+        for (let i = 0; i < kept.length; i += 1) {
+          for (let j = 0; j < kept.length; j += 1) {
+            if (i === j) continue;
+            const a = kept[i];
+            const b = kept[j];
+            if (a.kind === "binary" && b.kind === "binary"
+              && a.op === ">=" && b.op === "<="
+              && sameExpr(a.left, b.left)) {
+              const between: Expr = {
+                kind: "between", expr: a.left, low: a.right, high: b.right, negated: false,
+              };
+              record({
+                id: "range-to-between", title: "Write the range as BETWEEN",
+                rationale: "BETWEEN is inclusive on both ends, matching the >= and <= pair exactly.",
+                safe: true, applied: true,
+                before: `${renderExpr(a)} AND ${renderExpr(b)}`,
+                after: renderExpr(between),
+              });
+              const rest = kept.filter((_, idx) => idx !== i && idx !== j);
+              return transformExpr(joinConjuncts([...rest, between]) as Expr, record);
+            }
+          }
+        }
+        return joinConjuncts(kept) ?? { kind: "literal", value: true, raw: "TRUE" };
+      }
+      if (expr.op === "OR") {
+        // Equality chain on one column becomes an IN list.
+        const flatten = (e: Expr): Expr[] =>
+          e.kind === "binary" && e.op === "OR" ? [...flatten(e.left), ...flatten(e.right)] : [e];
+        const parts = flatten(expr).map(recurse);
+        const first = parts[0];
+        if (parts.length >= 2 && first.kind === "binary" && first.op === "="
+          && parts.every((p) => p.kind === "binary" && p.op === "=" && sameExpr(p.left, first.left)
+            && p.right.kind === "literal" && p.right.value !== null)) {
+          const inList: Expr = {
+            kind: "inList", expr: first.left, negated: false,
+            items: parts.map((p) => (p as Extract<Expr, { kind: "binary" }>).right),
+          };
+          record({
+            id: "or-to-in", title: "Collapse the OR chain into IN",
+            rationale: "Equality against any of the same values is exactly IN, and the list form is easier to extend and review.",
+            safe: true, applied: true, before: renderExpr(expr), after: renderExpr(inList),
+          });
+          return inList;
+        }
+        return { ...expr, left: recurse(expr.left), right: recurse(expr.right) };
+      }
+      if (expr.op === "=" || expr.op === "<>") {
+        const nullSide = expr.left.kind === "literal" && expr.left.value === null
+          ? expr.right
+          : expr.right.kind === "literal" && expr.right.value === null
+            ? expr.left
+            : null;
+        if (nullSide) {
+          const fixed: Expr = {
+            kind: "isNull", expr: recurse(nullSide), negated: expr.op === "<>",
+          };
+          record({
+            id: "null-comparison-fix", title: "Compare to NULL with IS",
+            rationale: "= NULL is never true. IS NULL is the test that actually finds missing values.",
+            safe: true, applied: true, before: renderExpr(expr), after: renderExpr(fixed),
+          });
+          return fixed;
+        }
+      }
+      return { ...expr, left: recurse(expr.left), right: recurse(expr.right) };
+    }
+    case "unary": {
+      if (expr.op === "NOT" && expr.expr.kind === "unary" && expr.expr.op === "NOT") {
+        const inner = recurse(expr.expr.expr);
+        record({
+          id: "double-negation", title: "Remove the double negation",
+          rationale: "NOT NOT keeps the same truth value, including unknown, so one layer is pure noise.",
+          safe: true, applied: true, before: renderExpr(expr), after: renderExpr(inner),
+        });
+        return inner;
+      }
+      return { ...expr, expr: recurse(expr.expr) };
+    }
+    case "function": {
+      const args = expr.args.map(recurse);
+      const name = expr.name.toLowerCase();
+      if ((name === "lower" || name === "upper" || name === "trim")
+        && args.length === 1 && args[0].kind === "literal"
+        && typeof args[0].value === "string") {
+        const raw = args[0].value;
+        const folded = name === "lower" ? raw.toLowerCase()
+          : name === "upper" ? raw.toUpperCase() : raw.trim();
+        const literal: Expr = { kind: "literal", value: folded, raw: `'${folded}'` };
+        record({
+          id: "fold-literal-function", title: `Fold ${name}(...) on a literal`,
+          rationale: "The result is known before the query runs, so the call only obscures the compared value.",
+          safe: true, applied: true, before: renderExpr(expr), after: renderExpr(literal),
+        });
+        return literal;
+      }
+      return { ...expr, args };
+    }
+    case "cast": {
+      const inner = recurse(expr.expr);
+      if (inner.kind === "literal" && typeof inner.value === "string"
+        && /^(int|integer|bigint|smallint|decimal|numeric|float|double|real)/i.test(expr.typeName)
+        && inner.value.trim() !== "" && Number.isFinite(Number(inner.value))) {
+        const literal: Expr = { kind: "literal", value: Number(inner.value), raw: inner.value };
+        record({
+          id: "fold-literal-cast", title: "Fold the cast on a numeric literal",
+          rationale: "Casting a constant string to a number gives the same constant, written plainly.",
+          safe: true, applied: true, before: renderExpr(expr), after: renderExpr(literal),
+        });
+        return literal;
+      }
+      return { ...expr, expr: inner };
+    }
+    case "between":
+      return { ...expr, expr: recurse(expr.expr), low: recurse(expr.low), high: recurse(expr.high) };
+    case "inList":
+      return { ...expr, expr: recurse(expr.expr), items: expr.items.map(recurse) };
+    case "inSubquery":
+      return { ...expr, expr: recurse(expr.expr), query: transformQuery(expr.query, record) };
+    case "exists":
+      return { ...expr, query: transformQuery(expr.query, record) };
+    case "scalarSubquery":
+      return { ...expr, query: transformQuery(expr.query, record) };
+    case "isNull":
+    case "isBool":
+    case "extract":
+      return { ...expr, expr: recurse(expr.expr) };
+    case "case":
+      return {
+        ...expr,
+        operand: expr.operand ? recurse(expr.operand) : null,
+        whens: expr.whens.map((w) => ({ when: recurse(w.when), then: recurse(w.then) })),
+        elseExpr: expr.elseExpr ? recurse(expr.elseExpr) : null,
+      };
+    case "window":
+      return {
+        ...expr,
+        call: recurse(expr.call),
+        partitionBy: expr.partitionBy.map(recurse),
+        orderBy: expr.orderBy.map((o) => ({ ...o, expr: recurse(o.expr) })),
+      };
+    default:
+      return expr;
+  }
+}
+
+function transformCore(core: SelectCore, record: (s: Suggestion) => void): SelectCore {
+  const next: SelectCore = {
+    ...core,
+    items: core.items.map((i) => ({ ...i, expr: transformExpr(i.expr, record) })),
+    where: core.where ? transformExpr(core.where, record) : null,
+    groupBy: core.groupBy.map((g) => transformExpr(g, record)),
+    having: core.having ? transformExpr(core.having, record) : null,
+    from: core.from
+      ? {
+          base: core.from.base.kind === "subquery" && core.from.base.query
+            ? { ...core.from.base, query: transformQuery(core.from.base.query, record) }
+            : core.from.base,
+          joins: core.from.joins.map((j) => ({
+            ...j,
+            on: j.on ? transformExpr(j.on, record) : null,
+            table: j.table.kind === "subquery" && j.table.query
+              ? { ...j.table, query: transformQuery(j.table.query, record) }
+              : j.table,
+          })),
+        }
+      : null,
+    windows: core.windows.map((w) => ({
+      ...w,
+      partitionBy: w.partitionBy.map((e) => transformExpr(e, record)),
+      orderBy: w.orderBy.map((o) => ({ ...o, expr: transformExpr(o.expr, record) })),
+    })),
+  };
+
+  // Comma join with a linking equality in WHERE becomes an explicit
+  // inner join. Inner join with that ON predicate keeps exactly the
+  // rows the comma form plus WHERE kept.
+  if (next.from) {
+    for (const join of next.from.joins) {
+      if (join.type !== "comma" || !next.where) continue;
+      const alias = (join.table.alias ?? join.table.name ?? "").toLowerCase();
+      const parts = conjuncts(next.where);
+      const linkIndex = parts.findIndex((part) => {
+        if (part.kind !== "binary" || part.op !== "=") return false;
+        const leftTables = new Set(columnRefs(part.left).map((c) => c.table?.toLowerCase()));
+        const rightTables = new Set(columnRefs(part.right).map((c) => c.table?.toLowerCase()));
+        return (leftTables.has(alias) && [...rightTables].some((t) => t && t !== alias))
+          || (rightTables.has(alias) && [...leftTables].some((t) => t && t !== alias));
+      });
+      if (linkIndex >= 0) {
+        const link = parts[linkIndex];
+        join.type = "inner";
+        join.on = link;
+        next.where = joinConjuncts(parts.filter((_, i) => i !== linkIndex));
+        record({
+          id: "comma-to-join", title: "Write the comma join as JOIN ... ON",
+          rationale: "The linking predicate moves next to the join it belongs to, so a later filter edit cannot delete it by accident.",
+          safe: true, applied: true,
+          before: `, ${alias} with WHERE ${renderExpr(link)}`,
+          after: `INNER JOIN ${alias} ON ${renderExpr(link)}`,
+        });
+      }
+    }
+  }
+
+  // DISTINCT over exactly the grouped columns removes nothing, because
+  // grouping already yields one row per combination.
+  if (next.distinct && next.groupBy.length > 0 && !coreHasAggregate(next)) {
+    const grouped = new Set(next.groupBy.map((g) => renderExpr(g).toLowerCase()));
+    const selected = next.items.map((i) => renderExpr(i.expr).toLowerCase());
+    if (selected.length === grouped.size && selected.every((s) => grouped.has(s))) {
+      next.distinct = false;
+      record({
+        id: "drop-redundant-distinct", title: "Drop DISTINCT over the grouped columns",
+        rationale: "Grouping already returns one row per combination, so DISTINCT has nothing left to remove.",
+        safe: true, applied: true, before: "SELECT DISTINCT", after: "SELECT",
+      });
+    }
+  }
+  return next;
+}
+
+function transformQuery(query: Query, record: (s: Suggestion) => void): Query {
+  return {
+    ...query,
+    ctes: query.ctes.map((c) => ({ ...c, query: transformQuery(c.query, record) })),
+    core: transformCore(query.core, record),
+    setOp: query.setOp
+      ? { ...query.setOp, right: transformQuery(query.setOp.right, record) }
+      : null,
+    orderBy: query.orderBy.map((o) => ({ ...o, expr: transformExpr(o.expr, record) })),
+  };
+}
+
+function advisorySuggestions(
+  query: Query,
+  risks: Risk[],
+  schema: Schema | null,
+): Suggestion[] {
+  const out: Suggestion[] = [];
+  const riskIds = new Set(risks.map((r) => r.id));
+
+  if (riskIds.has("unbounded-result")) {
+    out.push({
+      id: "add-limit", title: "Cap the result with LIMIT",
+      rationale: "The right cap depends on the caller, so it is suggested rather than applied. Pair it with a deterministic ORDER BY.",
+      safe: false, applied: false, before: "(no LIMIT)", after: "LIMIT 100",
+    });
+  }
+  if (riskIds.has("select-star") && schema) {
+    const scopes = collectScopes(query, schema);
+    const main = scopes[0];
+    const expanded: string[] = [];
+    for (const info of main.aliases.values()) {
+      if (info.columns) {
+        for (const col of info.columns.keys()) expanded.push(`${info.alias}.${col}`);
+      }
+    }
+    if (expanded.length > 0) {
+      out.push({
+        id: "expand-star", title: "Expand the star to named columns",
+        rationale: "The list matches the supplied schema today. It is advisory because a schema change should be a deliberate edit, not a silent widening.",
+        safe: false, applied: false, before: "*", after: expanded.join(", "),
+      });
+    }
+  }
+  if (riskIds.has("not-in-subquery")) {
+    out.push({
+      id: "not-in-to-not-exists", title: "Prefer NOT EXISTS over NOT IN",
+      rationale: "NOT EXISTS tests each row on its own, so a NULL inside the subquery cannot empty the whole result.",
+      safe: false, applied: false,
+      before: "x NOT IN (SELECT y FROM t)",
+      after: "NOT EXISTS (SELECT 1 FROM t WHERE t.y = x)",
+    });
+  }
+  if (riskIds.has("left-join-filtered")) {
+    out.push({
+      id: "move-filter-to-on", title: "Decide where the left join filter belongs",
+      rationale: "Moving the condition into ON keeps unmatched rows. Leaving it in WHERE drops them. Only the author knows which result is intended.",
+      safe: false, applied: false,
+      before: "LEFT JOIN t ON ... WHERE t.col = value",
+      after: "LEFT JOIN t ON ... AND t.col = value",
+    });
+  }
+  if (riskIds.has("cartesian-join") || riskIds.has("missing-join-predicate")) {
+    out.push({
+      id: "add-join-predicate", title: "Add the missing join predicate",
+      rationale: "The linking keys cannot be guessed safely. Compare the foreign key on one side with the primary key on the other.",
+      safe: false, applied: false,
+      before: "JOIN t", after: "JOIN t ON t.id = other.t_id",
+    });
+  }
+  if (riskIds.has("function-on-column")) {
+    out.push({
+      id: "range-instead-of-function", title: "Filter on the bare column",
+      rationale: "A date equality through a function becomes a half open range on the column itself, which a plain index can answer. Time zone handling decides the exact bounds, so this stays advisory.",
+      safe: false, applied: false,
+      before: "DATE(placed_at) = '2026-01-01'",
+      after: "placed_at >= '2026-01-01' AND placed_at < '2026-01-02'",
+    });
+  }
+  if (riskIds.has("limit-without-order")) {
+    out.push({
+      id: "order-before-limit", title: "Order before limiting",
+      rationale: "Which rows survive a LIMIT should be a decision, not an accident of storage order.",
+      safe: false, applied: false,
+      before: "LIMIT n", after: "ORDER BY id LIMIT n",
+    });
+  }
+  return out;
+}
+
+export function suggestRewrites(
+  query: Query,
+  risks: Risk[],
+  schema: Schema | null,
+): RewriteResult {
+  const applied: Suggestion[] = [];
+  const seen = new Set<string>();
+  const record = (s: Suggestion): void => {
+    const key = `${s.id}|${s.before}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    applied.push(s);
+  };
+  const rewritten = transformQuery(clone(query), record);
+  const rewrittenSql = applied.length > 0 ? renderQuery(rewritten) : null;
+  return {
+    suggestions: [...applied, ...advisorySuggestions(query, risks, schema)],
+    rewrittenSql,
+  };
+}

@@ -1,2 +1,180 @@
 # sqlplain
-SQL query explanation assistant in TypeScript with parser, risk flags, rewrite suggestions, and live demo
+
+Plain language SQL explanation with clause cards, risk flags, and safe
+rewrite suggestions. Paste a SELECT query and get back what rows it
+returns and why, which parts can bite in review, and which fixes are
+safe to apply mechanically versus which need the author to decide.
+
+Live demo: https://mekala27-45.github.io/sqlplain/
+
+## Why this exists
+
+Query review usually fails in predictable places. A comma join loses its
+linking predicate during a filter edit and turns into a cartesian
+product. A LEFT JOIN gets a WHERE condition on the nullable side and
+quietly becomes an inner join. Someone writes `= NULL`, or `NOT IN` over
+a column that can hold NULL, and the query returns nothing without
+erroring. A dashboard query ships with no LIMIT and grows with the
+table. sqlplain reads the query the way a careful reviewer does, names
+each of those shapes with the evidence in the text, and explains every
+clause in plain language next to the SQL it came from.
+
+It never connects to a database and never runs the query. The input is
+read, parsed, and judged on shape, plus an optional schema document
+when column types and relationships matter.
+
+## What it understands
+
+- SELECT with DISTINCT, expressions, CASE, CAST and `::` casts,
+  EXTRACT, parameters in `?`, `$1`, and `:name` styles
+- INNER, LEFT, RIGHT, FULL, CROSS, and comma joins with ON or USING
+- Subqueries in FROM, IN, EXISTS, and scalar positions, with
+  correlation detection
+- Common table expressions, including recursive ones
+- Aggregates with GROUP BY and HAVING, window functions with
+  PARTITION BY, ORDER BY, frames, and named WINDOW definitions
+- UNION, INTERSECT, and EXCEPT, with trailing ORDER BY and LIMIT
+  applied to the combined result
+- Quoted identifiers, string escapes, and comments
+
+Anything outside that subset is refused by name. INSERT, UPDATE,
+DELETE, and schema changes are refused as unsupported rather than half
+explained, and malformed SQL is refused with a line and column.
+
+## Risk flags
+
+High severity means wrong rows or a runaway scan: cartesian joins,
+missing join predicates, `= NULL` comparisons, NOT IN over a list
+containing NULL, ambiguous or unknown columns, aggregates in WHERE,
+ungrouped columns beside aggregates, set operation column mismatch.
+
+Medium severity covers the classic review catches: SELECT *, unbounded
+results, LIMIT or OFFSET without ORDER BY, left joins filtered in
+WHERE, functions and casts wrapping filtered columns, leading wildcard
+LIKE, NOT IN over a subquery, implicit type conversion, window
+functions with no ordering, correlated subqueries, and aggregate fanout
+across a one to many join.
+
+Low and info flags cover implicit comma joins, large limits, DISTINCT
+papering over join duplicates, plain UNION dedupe cost, unused common
+table expressions, and whole result windows. Every flag carries the
+evidence text, why it matters, and the fix.
+
+A risk score from 0 to 100 summarizes the findings, weighted by
+severity. It is a review triage number, not a performance prediction.
+
+## Safe rewrites versus advisory suggestions
+
+Safe rewrites preserve meaning for every row and every NULL pattern, so
+they are applied to the parsed tree and rendered as one rewritten
+query: `= NULL` becomes IS NULL, OR equality chains become IN lists,
+range pairs become BETWEEN, comma joins with a linking predicate become
+explicit JOIN ... ON, redundant DISTINCT over grouped columns drops
+out, double negations and always true conditions disappear, and
+functions or casts over literals fold to the constant.
+
+Advisory suggestions need intent only the author has, so they are
+reported with a snippet and never applied: adding a LIMIT, expanding a
+star against the schema, NOT IN to NOT EXISTS, moving a left join
+filter into ON, adding a missing join predicate, replacing a function
+filter with a range, and ordering before limiting.
+
+## Schema awareness
+
+Pass a JSON schema to unlock column resolution, ambiguous and unknown
+column checks, literal type comparison, primary key grouping rules, and
+aggregate fanout detection across declared relationships:
+
+```json
+{
+  "tables": {
+    "orders": {
+      "columns": {
+        "id": { "type": "bigint", "nullable": false },
+        "customer_id": "bigint",
+        "status": "text",
+        "total_cents": "bigint"
+      },
+      "primaryKey": ["id"]
+    }
+  },
+  "relationships": [
+    { "from": "orders.customer_id", "to": "customers.id", "cardinality": "many-to-one" }
+  ]
+}
+```
+
+Without a schema, shape risks still fire and type dependent checks stay
+quiet instead of guessing. An invalid schema is refused with the exact
+problem named.
+
+## Run it
+
+Requires Node 22 or newer. There are no dependencies to install; the
+TypeScript sources run directly.
+
+```bash
+node src/cli.ts demo
+node src/cli.ts eval
+node src/cli.ts explain examples/risky.sql --schema examples/schema.json
+node src/cli.ts explain examples/clean.sql --schema examples/schema.json --format markdown
+node src/cli.ts explain --sql "SELECT id FROM orders LIMIT 10"
+echo "SELECT id FROM orders" | node src/cli.ts explain
+```
+
+Exit codes: 0 explained, 1 usage or file error, 2 query refused, 3
+high severity risk found under `--strict`, which makes the strict mode
+usable as a review gate in a script.
+
+## Verify
+
+```bash
+node --test
+node src/cli.ts eval
+```
+
+The evaluation set holds 33 labeled cases. Each one pins the exact set
+of risk identifiers, so a rule that starts over firing or goes quiet
+fails loudly. Refusal cases pin whether the query was unsupported or
+malformed, because those need different responses from the author.
+
+## Architecture
+
+- `src/tokenizer.ts` strips comments, tracks spans, and refuses
+  unterminated strings and comments with positions.
+- `src/parser.ts` is a recursive descent parser for the SELECT subset.
+  Unsupported clauses and statements are refused by name.
+- `src/ast.ts` holds the tree types and the canonical SQL renderer
+  that rewrites are rendered through.
+- `src/scope.ts` resolves aliases, common table expressions, and
+  subquery shapes so column checks know what is in scope.
+- `src/explain.ts` builds the plain language summary and clause cards.
+- `src/risks.ts` holds every risk rule with its evidence and fix.
+- `src/rewrite.ts` applies safe rewrites to a cloned tree and collects
+  advisory suggestions separately.
+- `src/schema.ts` validates the optional schema document.
+- `src/evaluate.ts` runs the labeled cases as a gate.
+- `src/cli.ts` wires demo, eval, and explain commands.
+
+More detail in [docs/architecture.md](docs/architecture.md).
+
+## Limits
+
+- One SELECT statement at a time. Dialect specific syntax such as
+  PIVOT, QUALIFY, LATERAL, table functions, and aggregate FILTER is
+  refused rather than approximated.
+- No statistics, indexes, or execution plans are consulted. A flagged
+  function on a column may still be fine behind a functional index;
+  the flag asks the reviewer to confirm, not to panic.
+- Column checks need a schema. Without one, unknown names pass quietly
+  and only shape risks fire.
+- The risk score weights severity classes. It does not estimate rows,
+  cost, or latency.
+
+## Roadmap
+
+- Index declarations in the schema so function and cast flags can check
+  for a matching functional index before firing.
+- GROUP BY ROLLUP and GROUPING SETS support.
+- A corpus mode that explains every query in a directory and ranks the
+  riskiest files for review.
