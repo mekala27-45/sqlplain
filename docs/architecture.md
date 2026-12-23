@@ -53,11 +53,13 @@ Exact set evaluation. Labeled cases pin the full risk identifier set,
 not just the presence of one flag. Over firing is treated as a failure
 on par with missing a risk, because noisy review tools get ignored.
 
-Safe versus advisory rewrites. The dividing line is whether meaning is
-preserved for every row and NULL pattern without knowing author
-intent. Anything that needs a decision, such as a row cap or whether
-unmatched left join rows should survive, is suggested with a snippet
-and left for the author.
+Safe versus advisory rewrites. Only structural changes with matching
+operands are candidates for automatic application. For example,
+replacing a NULL comparison with a null test changes three-valued
+logic, so the suggestion stays advisory even when another predicate
+can be simplified. The renderer also checks the original tokens for
+values or identifiers the parsed tree cannot reproduce faithfully.
+If it cannot preserve them, the whole query stays unchanged.
 
 ## Security and privacy notes
 

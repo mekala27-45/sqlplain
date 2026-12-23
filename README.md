@@ -74,6 +74,12 @@ The analyzer suggests that change without applying it. Literal casts and
 case or whitespace transformations also stay advisory because the database
 can use different precision, collation and trimming rules.
 
+The analyzer withholds a full rewrite when the query contains quoted
+identifiers, parameters, intervals, concatenation or numbers that
+could change type or precision. You can still review the individual
+suggestions. A `NATURAL JOIN` is refused because guessing the shared
+columns can change the result.
+
 Advisory suggestions need intent only the author has, so they are
 reported with a snippet and never applied: adding a LIMIT, expanding a
 star against the schema, NOT IN to NOT EXISTS, moving a left join
@@ -138,6 +144,10 @@ The evaluation set holds 33 labeled cases. Each one pins the exact set
 of risk identifiers, so a rule that starts over firing or goes quiet
 fails loudly. Refusal cases pin whether the query was unsupported or
 malformed, because those need different responses from the author.
+
+Result comparisons run fixed synthetic queries against an in-memory
+SQLite database in the test suite. Only the tests execute those
+examples. The reviewer never executes the SQL you supply.
 
 ## Architecture
 

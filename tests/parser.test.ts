@@ -4,6 +4,16 @@ import { renderQuery } from "../src/ast.ts";
 import { parseSql } from "../src/parser.ts";
 import { SqlRefusal } from "../src/tokenizer.ts";
 
+test("NATURAL is not a bare table alias before a join", () => {
+  for (const join of ["NATURAL JOIN", "natural left join", "NATURAL INNER JOIN"]) {
+    assert.throws(
+      () => parseSql(`SELECT t.id FROM t ${join} u WHERE a = 1 OR a = 2`),
+      (err: unknown) => err instanceof SqlRefusal && err.kind === "unsupported" && /NATURAL/.test(err.message),
+    );
+  }
+  assert.equal(parseSql('SELECT id FROM t AS "natural"').core.from?.base.alias, "natural");
+});
+
 test("joins, where, group, having, order, limit parse together", () => {
   const q = parseSql(
     "SELECT c.segment, count(*) AS n FROM customers c LEFT JOIN orders o "
