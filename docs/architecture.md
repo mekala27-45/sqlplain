@@ -45,9 +45,11 @@ testing because they return plausible rows. Plan and statistics review
 is a different tool with different inputs, and mixing the two would
 make every result depend on environment state.
 
-Schema as a document. Column types, primary keys, and relationships
-arrive as JSON the caller owns. That keeps runs deterministic and lets
-the same schema file serve local review and continuous integration.
+Schema as a document. Column types, primary keys, expression indexes
+and relationships arrive as JSON the caller owns. The risk checker
+resolves each eligible WHERE operand to a base column and records the
+matching AST node. A match in one comparison cannot silence a nested
+call or a different table's filter elsewhere in the same query.
 
 Exact set evaluation. Labeled cases pin the full risk identifier set,
 not just the presence of one flag. Over firing is treated as a failure

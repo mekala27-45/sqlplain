@@ -107,6 +107,14 @@ aggregate fanout detection across declared relationships:
 ```json
 {
   "tables": {
+    "customers": {
+      "columns": { "id": "bigint", "email": "text" },
+      "primaryKey": ["id"],
+      "expressionIndexes": [
+        { "column": "email", "function": "lower" },
+        { "column": "id", "cast": "TEXT" }
+      ]
+    },
     "orders": {
       "columns": {
         "id": { "type": "bigint", "nullable": false },
@@ -126,6 +134,28 @@ aggregate fanout detection across declared relationships:
 Without a schema, shape risks still fire and type dependent checks stay
 quiet instead of guessing. An invalid schema is refused with the exact
 problem named.
+
+### Expression indexes
+
+Declare an existing, unconditional expression index alongside `columns`.
+Each entry names one column and either a unary function or a cast target.
+With the example above, this lookup avoids the generic function warning.
+
+```sql
+SELECT c.id FROM customers c WHERE lower(c.email) = 'a@example.test'
+```
+
+The TypeScript analyzer checks direct `WHERE` comparisons (`=`, `<`, `<=`,
+`>`, `>=`) against a non-null literal or parameter on either side. Each
+branch of `AND` or `OR` is checked separately. The column must resolve to
+one base table. Function names ignore case. Cast targets keep their
+case and size, so `CAST(id AS TEXT)` matches here and `CAST(id AS text)`
+and `CAST(id AS VARCHAR)` still trigger a warning.
+
+Warnings stay for nested calls such as `trim(lower(email))`, ambiguous
+columns, quoted identifiers, schema-qualified sources, `LIKE`, `NOT`,
+join conditions and `HAVING`. A declaration only affects the matching
+function or cast warning and its associated advice.
 
 ## Run it
 
@@ -220,9 +250,9 @@ More detail in [docs/architecture.md](docs/architecture.md).
 - One SELECT statement at a time. Dialect specific syntax such as
   PIVOT, QUALIFY, LATERAL, table functions, and aggregate FILTER is
   refused rather than approximated.
-- No statistics, indexes, or execution plans are consulted. A flagged
-  function on a column may still be fine behind a functional index;
-  the flag asks the reviewer to confirm, not to panic.
+- Index declarations come from your schema. SQLPlain never reads a live
+  catalog, statistics or execution plans. Check your database plan to
+  confirm index use, especially with custom collations or partial indexes.
 - Column checks need a schema. Without one, unknown names pass quietly
   and only shape risks fire.
 - The risk score weights severity classes. It does not estimate rows,
@@ -230,6 +260,4 @@ More detail in [docs/architecture.md](docs/architecture.md).
 
 ## Roadmap
 
-- Index declarations in the schema so function and cast flags can check
-  for a matching functional index before firing.
 - GROUP BY ROLLUP and GROUPING SETS support.
