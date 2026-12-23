@@ -1,0 +1,618 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sqlplain live demo</title>
+<style>
+  :root {
+    --ink: #101828;
+    --muted: #52607a;
+    --card: #ffffff;
+    --line: #e3e9f4;
+    --mint: #2ee6a8;
+    --amber: #ffb454;
+    --rose: #ff6b81;
+    --violet: #7c5cff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    color: var(--ink);
+    background: #eef2fa;
+  }
+  .hero {
+    position: relative;
+    overflow: hidden;
+    padding: 56px 20px 96px;
+    color: #fff;
+    background: linear-gradient(120deg, #0b1030 0%, #2a1a6e 38%, #5b2ea6 62%, #0e7c86 100%);
+    background-size: 180% 180%;
+    animation: heroShift 16s ease-in-out infinite alternate;
+  }
+  @keyframes heroShift {
+    from { background-position: 0% 40%; }
+    to { background-position: 100% 60%; }
+  }
+  .glow {
+    position: absolute;
+    border-radius: 50%;
+    filter: blur(50px);
+    opacity: .55;
+    pointer-events: none;
+  }
+  .glow-a { width: 340px; height: 340px; background: var(--mint); top: -140px; right: -60px; }
+  .glow-b { width: 280px; height: 280px; background: var(--amber); bottom: -160px; left: 8%; opacity: .4; }
+  .hero-inner { position: relative; max-width: 1080px; margin: 0 auto; }
+  .eyebrow {
+    display: inline-block;
+    padding: 6px 14px;
+    border: 1px solid rgba(255,255,255,.45);
+    border-radius: 999px;
+    font-size: 13px;
+    letter-spacing: .14em;
+    text-transform: uppercase;
+    background: rgba(255,255,255,.12);
+  }
+  h1 { font-size: clamp(44px, 8vw, 76px); margin: 18px 0 10px; letter-spacing: -.02em; }
+  .tagline { font-size: clamp(17px, 2.6vw, 22px); line-height: 1.5; max-width: 720px; margin: 0; color: #e6e9ff; }
+  .badges { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
+  .badge {
+    padding: 7px 14px;
+    border-radius: 999px;
+    background: rgba(255,255,255,.14);
+    border: 1px solid rgba(255,255,255,.3);
+    font-size: 14px;
+  }
+  main { max-width: 1080px; margin: -64px auto 0; padding: 0 20px 56px; position: relative; }
+  .stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 16px;
+    margin-bottom: 20px;
+  }
+  .stat {
+    background: var(--card);
+    border-radius: 18px;
+    padding: 18px;
+    box-shadow: 0 14px 34px rgba(16, 24, 64, .14);
+    border: 1px solid var(--line);
+    transition: transform .18s ease, box-shadow .18s ease;
+  }
+  .stat:hover { transform: translateY(-3px); box-shadow: 0 20px 40px rgba(16, 24, 64, .18); }
+  .stat .value { font-size: 34px; font-weight: 800; line-height: 1; }
+  .stat .label { margin-top: 8px; color: var(--muted); font-size: 14px; }
+  .stat.score { display: flex; align-items: center; gap: 16px; }
+  .ring {
+    --pct: 100;
+    width: 72px; height: 72px; flex: 0 0 auto;
+    border-radius: 50%;
+    display: grid; place-items: center;
+    background: conic-gradient(var(--mint) calc(var(--pct) * 1%), #e6ebf5 0);
+    transition: background .5s ease;
+  }
+  .ring span {
+    width: 54px; height: 54px; border-radius: 50%;
+    background: #fff; display: grid; place-items: center;
+    font-weight: 800; font-size: 19px;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    padding: 24px;
+    box-shadow: 0 12px 30px rgba(16, 24, 64, .10);
+    margin-bottom: 20px;
+  }
+  .card h2 { margin: 0 0 6px; font-size: 24px; }
+  .card p.sub { margin: 0 0 16px; color: var(--muted); line-height: 1.55; }
+  .presets { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
+  button {
+    font: inherit;
+    cursor: pointer;
+    border-radius: 999px;
+    border: 1px solid #c9d4ea;
+    background: #f4f7ff;
+    color: var(--ink);
+    padding: 10px 18px;
+    font-weight: 600;
+    transition: transform .15s ease, background .15s ease, color .15s ease;
+  }
+  button:hover { transform: translateY(-1px); background: #e7edff; }
+  button:active { transform: translateY(0) scale(.98); }
+  button.active { background: var(--violet); border-color: var(--violet); color: #fff; }
+  button.primary {
+    background: linear-gradient(120deg, var(--violet), #0e7c86);
+    border: none; color: #fff; padding: 12px 26px; font-size: 16px;
+  }
+  button:focus-visible, textarea:focus-visible {
+    outline: 3px solid var(--amber);
+    outline-offset: 2px;
+  }
+  textarea {
+    width: 100%;
+    min-height: 168px;
+    border: 1px solid #c9d4ea;
+    border-radius: 14px;
+    padding: 16px;
+    font-family: Consolas, "SF Mono", monospace;
+    font-size: 15px;
+    line-height: 1.55;
+    background: #0d1230;
+    color: #d9f7ea;
+    resize: vertical;
+  }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 16px; }
+  .summary { font-size: 18px; line-height: 1.65; margin: 0; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; }
+  .clause {
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 18px;
+    background: linear-gradient(180deg, #ffffff, #f7f9ff);
+    transition: transform .18s ease, box-shadow .18s ease;
+  }
+  .clause:hover { transform: translateY(-3px); box-shadow: 0 16px 32px rgba(16, 24, 64, .13); }
+  .clause .tag {
+    display: inline-block;
+    font-size: 12px; font-weight: 800; letter-spacing: .12em;
+    padding: 4px 10px; border-radius: 999px;
+    background: #e9e4ff; color: #4527b8;
+  }
+  .clause h3 { margin: 12px 0 8px; font-size: 18px; }
+  .clause p { margin: 0; color: var(--muted); line-height: 1.55; }
+  .clause code {
+    display: block; margin-top: 12px; padding: 10px 12px;
+    background: #10163a; color: #b8f4dc; border-radius: 10px;
+    font-size: 13px; overflow-x: auto; white-space: nowrap;
+  }
+  .risk {
+    border: 1px solid var(--line);
+    border-left: 6px solid var(--amber);
+    border-radius: 14px;
+    padding: 16px 18px;
+    margin-bottom: 12px;
+    background: #fffdf7;
+  }
+  .risk.high { border-left-color: var(--rose); background: #fff7f8; }
+  .risk.info, .risk.low { border-left-color: #9db4dd; background: #f7faff; }
+  .pill {
+    display: inline-block; padding: 3px 10px; border-radius: 999px;
+    font-size: 12px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase;
+    background: #ffe3b3; color: #7a4a00;
+  }
+  .risk.high .pill { background: #ffd3da; color: #8c1230; }
+  .risk.info .pill, .risk.low .pill { background: #dce8ff; color: #24457e; }
+  .risk h3 { display: inline; margin: 0 0 0 10px; font-size: 17px; }
+  .risk p { margin: 10px 0 0; color: var(--muted); line-height: 1.55; }
+  .risk .fix { color: var(--ink); }
+  .clean {
+    padding: 18px; border-radius: 14px;
+    background: #eafff5; border: 1px solid #b6f0d4; color: #075c3a;
+    font-weight: 600;
+  }
+  .rewrite-sql {
+    background: #0d1230; color: #d9f7ea; border-radius: 14px;
+    padding: 16px; overflow-x: auto; font-size: 14px; line-height: 1.6;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .suggestion { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; border-bottom: 1px solid var(--line); }
+  .suggestion:last-child { border-bottom: none; }
+  .suggestion .kind {
+    flex: 0 0 auto; font-size: 12px; font-weight: 800; letter-spacing: .08em;
+    padding: 4px 10px; border-radius: 999px; text-transform: uppercase;
+  }
+  .kind.safe { background: #d8f7e8; color: #075c3a; }
+  .kind.advisory { background: #ffe3b3; color: #7a4a00; }
+  .suggestion p { margin: 2px 0 0; color: var(--muted); line-height: 1.5; }
+  footer { text-align: center; color: var(--muted); padding: 8px 20px 40px; }
+  footer a { color: var(--violet); font-weight: 700; }
+  .sr-only {
+    position: absolute; width: 1px; height: 1px; overflow: hidden;
+    clip: rect(0 0 0 0); white-space: nowrap;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .hero { animation: none; }
+    * { transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="glow glow-a"></div>
+  <div class="glow glow-b"></div>
+  <div class="hero-inner">
+    <span class="eyebrow">SQL explanation assistant</span>
+    <h1>sqlplain</h1>
+    <p class="tagline">Paste a SELECT query. Get a plain language summary, clause by clause cards, risk flags with fixes, and rewrites split into safe and advisory.</p>
+    <div class="badges">
+      <span class="badge">Parser built from scratch</span>
+      <span class="badge">Joins, CTEs, subqueries, windows</span>
+      <span class="badge">Optional schema awareness</span>
+      <span class="badge">No database connection</span>
+    </div>
+  </div>
+</header>
+
+<main>
+  <section class="stats" aria-label="Analysis summary">
+    <div class="stat score">
+      <div class="ring" id="scoreRing"><span id="scoreValue">100</span></div>
+      <div>
+        <div class="label" style="margin-top:0">Risk score</div>
+        <div style="color:var(--muted);font-size:14px">of 100, weighted by severity</div>
+      </div>
+    </div>
+    <div class="stat"><div class="value" id="statClauses">0</div><div class="label">Clause cards</div></div>
+    <div class="stat"><div class="value" id="statRisks">0</div><div class="label">Risk flags</div></div>
+    <div class="stat"><div class="value" id="statHigh">0</div><div class="label">High severity</div></div>
+    <div class="stat"><div class="value" id="statRewrites">0</div><div class="label">Rewrite suggestions</div></div>
+  </section>
+
+  <section class="card">
+    <h2>Try a query</h2>
+    <p class="sub">Pick a preset or edit the SQL, then explain it. The full parser, schema checks, and evaluation set live in the repository; this page runs a compact version of the same checks in your browser.</p>
+    <div class="presets" id="presets"></div>
+    <label class="sr-only" for="sqlInput">SQL query</label>
+    <textarea id="sqlInput" spellcheck="false"></textarea>
+    <div class="actions">
+      <button class="primary" id="analyzeBtn" type="button">Explain this query</button>
+      <span id="statusLine" role="status" aria-live="polite" style="color:var(--muted)"></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Plain language summary</h2>
+    <p class="summary" id="summaryText"></p>
+  </section>
+
+  <section class="card">
+    <h2>Clause by clause</h2>
+    <p class="sub">Each card keeps the claim next to the SQL it came from.</p>
+    <div class="grid" id="clauseGrid"></div>
+  </section>
+
+  <section class="card">
+    <h2>Risk flags</h2>
+    <p class="sub">High severity means wrong rows or a runaway scan. Every flag names the evidence and the fix.</p>
+    <div id="riskList"></div>
+  </section>
+
+  <section class="card">
+    <h2>Rewrite suggestions</h2>
+    <p class="sub">Safe rewrites preserve meaning for every row and NULL pattern. Advisory ones need the author to decide, so they are never applied silently.</p>
+    <div id="suggestionList"></div>
+    <div id="rewrittenWrap" hidden>
+      <h3 style="margin:20px 0 10px">Rewritten query, safe fixes applied</h3>
+      <div class="rewrite-sql" id="rewrittenSql"></div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  Built by Ajay Mekala.
+  <a href="https://github.com/mekala27-45/sqlplain">View the sqlplain repository</a>
+</footer>
+
+<script>
+"use strict";
+
+var PRESETS = [
+  {
+    name: "Risky review catch",
+    sql: "SELECT *\nFROM customers c, orders o\nWHERE lower(c.email) = 'A@EXAMPLE.COM'\n  AND o.customer_id = NULL\n  AND c.name LIKE '%ann%'"
+  },
+  {
+    name: "Clean CTE and window",
+    sql: "WITH paid AS (\n  SELECT customer_id, sum(total_cents) AS revenue\n  FROM orders\n  WHERE status = 'paid'\n  GROUP BY customer_id\n)\nSELECT c.segment, c.name, p.revenue,\n       rank() OVER (PARTITION BY c.segment ORDER BY p.revenue DESC) AS revenue_rank\nFROM customers c\nJOIN paid p ON p.customer_id = c.id\nORDER BY p.revenue DESC\nLIMIT 20"
+  },
+  {
+    name: "Aggregate ranking",
+    sql: "SELECT c.segment, count(*) AS orders, sum(o.total_cents) AS revenue\nFROM customers c\nJOIN orders o ON o.customer_id = c.id\nWHERE o.status = 'paid'\nGROUP BY c.segment\nHAVING count(*) > 5\nORDER BY revenue DESC\nLIMIT 10"
+  },
+  {
+    name: "Left join trap",
+    sql: "SELECT c.id, c.name, o.id AS order_id\nFROM customers c\nLEFT JOIN orders o ON o.customer_id = c.id\nWHERE o.status = 'paid'\nORDER BY c.id\nLIMIT 50"
+  }
+];
+
+function esc(text) {
+  return String(text)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function clauseCards(sql) {
+  var upper = sql.toUpperCase();
+  var cards = [];
+  function has(word) { return new RegExp("\\b" + word + "\\b").test(upper); }
+  if (has("WITH")) cards.push({ tag: "WITH", title: "Prepares named results first",
+    detail: "Each common table expression is a named intermediate result the main query reads like a table, keeping every step reviewable on its own.",
+    sql: "WITH ..." });
+  cards.push({ tag: "SELECT", title: has("DISTINCT") ? "Returns distinct rows" : "Returns one row per result",
+    detail: has("DISTINCT")
+      ? "Duplicate result rows collapse into one after every column is computed."
+      : "Each surviving row or group produces one result row with the listed columns.",
+    sql: (sql.match(/SELECT[\s\S]*?(?=\bFROM\b|$)/i) || ["SELECT ..."])[0].trim().replace(/\s+/g, " ") });
+  if (has("FROM")) {
+    var joins = (upper.match(/\bJOIN\b/g) || []).length;
+    cards.push({ tag: "FROM", title: joins ? "Combines sources with " + joins + " join" + (joins === 1 ? "" : "s") : "Reads one source",
+      detail: has("LEFT JOIN")
+        ? "A left join keeps every row from the left side and fills missing matches with NULL. A WHERE filter on the right side can quietly undo that."
+        : "Joins keep rows that match on both sides unless an outer join says otherwise.",
+      sql: (sql.match(/FROM[\s\S]*?(?=\bWHERE\b|\bGROUP\b|\bORDER\b|\bLIMIT\b|$)/i) || ["FROM ..."])[0].trim().replace(/\s+/g, " ") });
+  }
+  if (has("WHERE")) cards.push({ tag: "WHERE", title: "Filters rows before grouping",
+    detail: "A row survives only when the condition is true. Rows where it is unknown because of NULL are dropped, not kept.",
+    sql: (sql.match(/WHERE[\s\S]*?(?=\bGROUP\b|\bHAVING\b|\bORDER\b|\bLIMIT\b|$)/i) || ["WHERE ..."])[0].trim().replace(/\s+/g, " ") });
+  if (has("GROUP")) cards.push({ tag: "GROUP BY", title: "Collapses rows into groups",
+    detail: "Rows sharing the grouping columns become one result row, and aggregates are computed per group.",
+    sql: (sql.match(/GROUP BY[\s\S]*?(?=\bHAVING\b|\bORDER\b|\bLIMIT\b|$)/i) || ["GROUP BY ..."])[0].trim().replace(/\s+/g, " ") });
+  if (has("HAVING")) cards.push({ tag: "HAVING", title: "Filters groups after aggregation",
+    detail: "This runs after grouping, unlike WHERE which runs before. Aggregate conditions belong here.",
+    sql: (sql.match(/HAVING[\s\S]*?(?=\bORDER\b|\bLIMIT\b|$)/i) || ["HAVING ..."])[0].trim().replace(/\s+/g, " ") });
+  if (has("OVER")) cards.push({ tag: "WINDOW", title: "Calculates across related rows",
+    detail: "Window functions compute over a partition of related rows without collapsing them, so detail and ranking can sit side by side.",
+    sql: (sql.match(/\w+\([^)]*\)\s*OVER\s*\([^)]*\)/i) || ["OVER (...)"])[0].replace(/\s+/g, " ") });
+  if (has("ORDER")) cards.push({ tag: "ORDER BY", title: "Sorts the result",
+    detail: "Sorting happens after filtering and grouping. A unique final key makes the order deterministic.",
+    sql: (sql.match(/ORDER BY[\s\S]*?(?=\bLIMIT\b|$)/i) || ["ORDER BY ..."])[0].trim().replace(/\s+/g, " ") });
+  if (has("LIMIT")) cards.push({ tag: "LIMIT", title: "Caps the result size",
+    detail: has("ORDER")
+      ? "The cap keeps the first rows of a defined order."
+      : "With no ORDER BY, which rows make the cut is up to the engine.",
+    sql: (sql.match(/LIMIT\s+\d+/i) || ["LIMIT"])[0] });
+  return cards;
+}
+
+function findRisks(sql) {
+  var risks = [];
+  var upper = sql.toUpperCase();
+  function add(id, severity, title, message, fix) {
+    risks.push({ id: id, severity: severity, title: title, message: message, fix: fix });
+  }
+  if (/SELECT\s+(\w+\.)?\*/i.test(sql)) {
+    add("select-star", "medium", "SELECT * pulls every column",
+      "Including columns added later, and it hides which columns the caller depends on.",
+      "List the columns the caller actually needs.");
+  }
+  var fromPart = (sql.match(/FROM[\s\S]*?(?=\bWHERE\b|\bGROUP\b|\bORDER\b|\bLIMIT\b|$)/i) || [""])[0];
+  if (/FROM[^()]*,\s*\w+/i.test(fromPart) && !/\bJOIN\b/i.test(fromPart)) {
+    var linked = /WHERE[\s\S]*?\w+\.\w+\s*=\s*\w+\.\w+/i.test(sql);
+    if (linked) {
+      add("implicit-join", "low", "Join rule hides in WHERE",
+        "A later filter edit can delete the linking predicate and silently create a cartesian product.",
+        "Move the linking predicate into an explicit JOIN ... ON.");
+    } else {
+      add("cartesian-join", "high", "Cartesian join",
+        "Nothing connects the comma joined tables, so every row pairs with every row on the other side and counts multiply.",
+        "Add an equality predicate linking the tables, or write an explicit JOIN ... ON.");
+    }
+  }
+  if (/\bCROSS\s+JOIN\b/i.test(sql)) {
+    add("cartesian-join", "high", "Cross join pairs every row",
+      "Row counts multiply across the two sides, which is rarely the intent outside small lookup tables.",
+      "Add a join predicate, or keep it only for a deliberately tiny dimension.");
+  }
+  if (/=\s*NULL\b|<>\s*NULL\b|!=\s*NULL\b/i.test(sql)) {
+    add("null-comparison", "high", "Comparing to NULL with = or <>",
+      "NULL means unknown, so the comparison is never true and the condition matches no rows.",
+      "Write IS NULL or IS NOT NULL instead.");
+  }
+  if (/\bNOT\s+IN\s*\(\s*SELECT/i.test(sql)) {
+    add("not-in-subquery", "medium", "NOT IN over a subquery",
+      "If the subquery returns even one NULL, NOT IN matches no rows at all. The failure is silent and data dependent.",
+      "Use NOT EXISTS, which handles NULLs row by row.");
+  }
+  if (/\b(LOWER|UPPER|DATE|TRIM|YEAR|MONTH)\s*\(\s*\w+\.\w+/i.test(sql)) {
+    add("function-on-column", "medium", "Function wraps a filtered column",
+      "A plain index on the column cannot answer the filter, so matching rows are found by scanning.",
+      "Rewrite as a range on the bare column, or add a functional index on the same expression.");
+  }
+  if (/CAST\s*\(\s*\w+\.\w+\s+AS/i.test(sql) || /\w+\.\w+\s*::/i.test(sql)) {
+    add("cast-on-column", "medium", "Cast wraps a column",
+      "Casting the column inside a filter forces a conversion per row and usually defeats a plain index.",
+      "Cast the compared value instead.");
+  }
+  if (/LIKE\s+'%/i.test(sql)) {
+    add("leading-wildcard-like", "medium", "LIKE pattern starts with %",
+      "A leading wildcard cannot use a plain index, so the engine scans and tests every row.",
+      "Anchor the pattern at the start, or use a trigram or full text index.");
+  }
+  var leftJoin = sql.match(/LEFT\s+JOIN\s+\w+\s+(?:AS\s+)?(\w+)/i);
+  if (leftJoin) {
+    var alias = leftJoin[1];
+    var wherePart = (sql.match(/WHERE[\s\S]*?(?=\bGROUP\b|\bORDER\b|\bLIMIT\b|$)/i) || [""])[0];
+    var filterRe = new RegExp("\\b" + alias + "\\.\\w+\\s*(=|<>|<|>|LIKE|IN)", "i");
+    if (filterRe.test(wherePart)) {
+      add("left-join-filtered", "medium", "WHERE filter undoes the LEFT JOIN",
+        "The condition rejects rows where the right side did not match, because NULL comparisons are not true. The left join behaves like an inner join.",
+        "Move the condition into ON to keep unmatched rows, or write INNER JOIN if dropping them is intended.");
+    }
+  }
+  var hasLimit = /\bLIMIT\b/i.test(sql);
+  var hasOrder = /\bORDER\s+BY\b/i.test(sql);
+  var aggregateOnly = /\b(COUNT|SUM|AVG|MIN|MAX)\s*\(/i.test(sql) && !/\bGROUP\s+BY\b/i.test(sql);
+  if (!hasLimit && !aggregateOnly) {
+    add("unbounded-result", "medium", "Nothing caps the result size",
+      "As tables grow, this returns more rows and slower responses with no code change.",
+      "Add a LIMIT sized for the caller, with ORDER BY so the kept rows are the intended ones.");
+  }
+  if (hasLimit && !hasOrder && !aggregateOnly) {
+    add("limit-without-order", "medium", "LIMIT without ORDER BY",
+      "The kept subset is arbitrary and can change after vacuuming, indexing, or a plan change.",
+      "Order by a deterministic key, ideally ending in a unique column.");
+  }
+  if (/\bDISTINCT\b/i.test(sql) && /\bJOIN\b/i.test(sql)) {
+    add("distinct-over-join", "info", "DISTINCT over a join",
+      "It often papers over duplicate rows the join produced and can hide a missing join predicate.",
+      "Confirm duplicates are expected, or fix the join so each row appears once.");
+  }
+  if (/\bUNION\b(?!\s+ALL)/i.test(sql)) {
+    add("union-dedupes", "info", "Plain UNION removes duplicates",
+      "Deduping across branches costs a sort or hash pass over the whole result.",
+      "Use UNION ALL when duplicates are impossible or acceptable.");
+  }
+  var order = { high: 0, medium: 1, low: 2, info: 3 };
+  risks.sort(function (a, b) { return order[a.severity] - order[b.severity]; });
+  return risks;
+}
+
+function suggestions(sql, risks) {
+  var out = [];
+  var ids = {};
+  risks.forEach(function (r) { ids[r.id] = true; });
+  var rewritten = sql;
+  var applied = false;
+  if (ids["null-comparison"]) {
+    rewritten = rewritten.replace(/=\s*NULL\b/gi, "IS NULL").replace(/<>\s*NULL\b/gi, "IS NOT NULL");
+    applied = true;
+    out.push({ kind: "safe", title: "Compare to NULL with IS",
+      detail: "= NULL is never true. IS NULL is the test that actually finds missing values." });
+  }
+  if (ids["implicit-join"]) {
+    out.push({ kind: "safe", title: "Write the comma join as JOIN ... ON",
+      detail: "The linking predicate moves next to the join it belongs to, so a filter edit cannot delete it by accident." });
+  }
+  if (ids["unbounded-result"]) {
+    out.push({ kind: "advisory", title: "Cap the result with LIMIT 100",
+      detail: "The right cap depends on the caller, so it is suggested rather than applied." });
+  }
+  if (ids["select-star"]) {
+    out.push({ kind: "advisory", title: "Expand the star to named columns",
+      detail: "With a schema supplied, the full tool lists the exact columns. A schema change then stays a deliberate edit." });
+  }
+  if (ids["not-in-subquery"]) {
+    out.push({ kind: "advisory", title: "Prefer NOT EXISTS over NOT IN",
+      detail: "NOT EXISTS tests each row on its own, so a NULL inside cannot empty the whole result." });
+  }
+  if (ids["left-join-filtered"]) {
+    out.push({ kind: "advisory", title: "Decide where the left join filter belongs",
+      detail: "Moving it into ON keeps unmatched rows. Leaving it in WHERE drops them. Only the author knows the intent." });
+  }
+  if (ids["cartesian-join"]) {
+    out.push({ kind: "advisory", title: "Add the missing join predicate",
+      detail: "The linking keys cannot be guessed safely. Compare the foreign key with the primary key." });
+  }
+  if (ids["function-on-column"]) {
+    out.push({ kind: "advisory", title: "Filter on the bare column",
+      detail: "A range on the column itself is something a plain index can answer." });
+  }
+  return { list: out, rewritten: applied ? rewritten : null };
+}
+
+function summarize(sql, risks) {
+  var tables = [];
+  var fromMatch = sql.match(/FROM\s+([\w.]+)/i);
+  if (fromMatch) tables.push(fromMatch[1]);
+  var joinMatches = sql.match(/JOIN\s+([\w.]+)/gi) || [];
+  joinMatches.forEach(function (m) { tables.push(m.replace(/JOIN\s+/i, "")); });
+  var parts = [];
+  if (/\bWITH\b/i.test(sql)) parts.push("First it prepares named intermediate results.");
+  parts.push(tables.length
+    ? "It reads rows from " + tables.join(", ") + "."
+    : "It computes a result without reading a table.");
+  if (/\bWHERE\b/i.test(sql)) parts.push("Only rows passing the WHERE filter survive, and rows where the condition is unknown because of NULL are dropped.");
+  if (/\bGROUP\s+BY\b/i.test(sql)) parts.push("Surviving rows collapse into groups, one result row per group.");
+  if (/\bHAVING\b/i.test(sql)) parts.push("Groups are then filtered by the HAVING condition.");
+  if (/\bOVER\b/i.test(sql)) parts.push("Window calculations run across related rows without collapsing them.");
+  if (/\bORDER\s+BY\b/i.test(sql)) parts.push("Rows come back in a defined order.");
+  var limit = sql.match(/LIMIT\s+(\d+)/i);
+  if (limit) parts.push("At most " + limit[1] + " rows are returned.");
+  else parts.push("Nothing caps how many rows come back.");
+  if (risks.length === 0) parts.push("No risk flags fired on this query.");
+  return parts.join(" ");
+}
+
+function analyze() {
+  var sql = document.getElementById("sqlInput").value.trim();
+  var status = document.getElementById("statusLine");
+  if (!sql) {
+    status.textContent = "Paste a SELECT query first.";
+    return;
+  }
+  if (!/^\s*(SELECT|WITH)\b/i.test(sql)) {
+    status.textContent = "Refused: sqlplain reads SELECT queries only. Writes are never half explained.";
+    document.getElementById("summaryText").textContent =
+      "That statement is outside the supported SELECT subset, so it is refused by name instead of guessed at.";
+    document.getElementById("clauseGrid").innerHTML = "";
+    document.getElementById("riskList").innerHTML =
+      '<div class="risk high"><span class="pill">refused</span><h3>Unsupported statement</h3>' +
+      "<p>Only SELECT queries are explained. A write or schema change needs a different review path.</p></div>";
+    document.getElementById("suggestionList").innerHTML = "";
+    document.getElementById("rewrittenWrap").hidden = true;
+    setStats(0, 0, 1, 1, 0);
+    return;
+  }
+  status.textContent = "";
+  var cards = clauseCards(sql);
+  var risks = findRisks(sql);
+  var sugg = suggestions(sql, risks);
+  var cost = risks.reduce(function (sum, r) {
+    return sum + ({ high: 25, medium: 12, low: 5, info: 1 })[r.severity];
+  }, 0);
+  var score = Math.max(0, 100 - cost);
+  var high = risks.filter(function (r) { return r.severity === "high"; }).length;
+  setStats(score, cards.length, risks.length, high, sugg.list.length);
+
+  document.getElementById("summaryText").textContent = summarize(sql, risks);
+  document.getElementById("clauseGrid").innerHTML = cards.map(function (card) {
+    return '<article class="clause"><span class="tag">' + esc(card.tag) + "</span>" +
+      "<h3>" + esc(card.title) + "</h3><p>" + esc(card.detail) + "</p>" +
+      "<code>" + esc(card.sql) + "</code></article>";
+  }).join("");
+  document.getElementById("riskList").innerHTML = risks.length === 0
+    ? '<div class="clean">No risks found. This query is bounded, joined on explicit predicates, and free of the classic NULL traps.</div>'
+    : risks.map(function (risk) {
+        return '<article class="risk ' + risk.severity + '"><span class="pill">' + risk.severity + "</span>" +
+          "<h3>" + esc(risk.title) + "</h3><p>" + esc(risk.message) + "</p>" +
+          '<p class="fix"><strong>Fix:</strong> ' + esc(risk.fix) + "</p></article>";
+      }).join("");
+  document.getElementById("suggestionList").innerHTML = sugg.list.length === 0
+    ? '<p style="color:var(--muted)">No rewrite suggestions. The query already says what it means.</p>'
+    : sugg.list.map(function (s) {
+        return '<div class="suggestion"><span class="kind ' + s.kind + '">' + s.kind + "</span>" +
+          "<div><strong>" + esc(s.title) + "</strong><p>" + esc(s.detail) + "</p></div></div>";
+      }).join("");
+  var wrap = document.getElementById("rewrittenWrap");
+  if (sugg.rewritten) {
+    wrap.hidden = false;
+    document.getElementById("rewrittenSql").textContent = sugg.rewritten;
+  } else {
+    wrap.hidden = true;
+  }
+}
+
+function setStats(score, clauses, risks, high, rewrites) {
+  document.getElementById("scoreValue").textContent = score;
+  document.getElementById("scoreRing").style.setProperty("--pct", score);
+  document.getElementById("scoreRing").style.background =
+    "conic-gradient(" + (score >= 80 ? "var(--mint)" : score >= 50 ? "var(--amber)" : "var(--rose)") +
+    " " + score + "%, #e6ebf5 0)";
+  document.getElementById("statClauses").textContent = clauses;
+  document.getElementById("statRisks").textContent = risks;
+  document.getElementById("statHigh").textContent = high;
+  document.getElementById("statRewrites").textContent = rewrites;
+}
+
+var presetsEl = document.getElementById("presets");
+PRESETS.forEach(function (preset, index) {
+  var btn = document.createElement("button");
+  btn.type = "button";
+  btn.textContent = preset.name;
+  if (index === 0) btn.className = "active";
+  btn.addEventListener("click", function () {
+    presetsEl.querySelectorAll("button").forEach(function (b) { b.classList.remove("active"); });
+    btn.classList.add("active");
+    document.getElementById("sqlInput").value = preset.sql;
+    analyze();
+  });
+  presetsEl.appendChild(btn);
+});
+document.getElementById("sqlInput").value = PRESETS[0].sql;
+document.getElementById("analyzeBtn").addEventListener("click", analyze);
+analyze();
+</script>
+</body>
+</html>

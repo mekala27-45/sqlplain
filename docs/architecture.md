@@ -1,0 +1,69 @@
+# Architecture
+
+sqlplain is a read only query reviewer. The pipeline is linear and each
+stage has one job, which keeps refusal behavior predictable: a query is
+either explained completely or refused with a named reason.
+
+## Pipeline
+
+1. Tokenizer. Comments are stripped here so they can never smuggle a
+   second statement past the parser. Every token carries a span, and
+   unterminated strings, quoted identifiers, and block comments are
+   refused with a line and column.
+2. Parser. Recursive descent over the SELECT subset: common table
+   expressions, joins, subqueries, aggregates, window functions, set
+   operations, and the expression grammar those clauses carry.
+   Statement starters outside SELECT and clauses such as PIVOT,
+   QUALIFY, and LATERAL are refused by name. ORDER BY and LIMIT written
+   after a set operation are hoisted onto the combined result, matching
+   engine semantics.
+3. Scope resolution. Each select core gets a scope mapping aliases to
+   schema tables, common table expressions, or subquery output shapes.
+   Correlated references resolve against outer scopes instead of being
+   reported as unknown columns.
+4. Explanation. A plain language summary answers what rows come back
+   and why. Clause cards keep each claim next to the SQL it came from,
+   including the NULL behavior of WHERE and the difference between
+   WHERE and HAVING.
+5. Risk rules. Each rule emits an identifier, severity, scope, clause,
+   evidence text, explanation, and fix. Rules that need types or
+   relationships only fire when a schema is supplied.
+6. Rewrites. Safe transforms run on a cloned tree and render through
+   the canonical SQL renderer, so a rewrite is structural rather than
+   textual. Advisory suggestions are collected separately and never
+   applied.
+
+## Decisions and tradeoffs
+
+Refusal over approximation. A partial explanation of a statement the
+parser does not fully understand would teach the wrong mental model.
+Naming the unsupported construct lets the author simplify the query or
+review it by hand.
+
+No database connection. Shape review catches the mistakes that survive
+testing because they return plausible rows. Plan and statistics review
+is a different tool with different inputs, and mixing the two would
+make every result depend on environment state.
+
+Schema as a document. Column types, primary keys, and relationships
+arrive as JSON the caller owns. That keeps runs deterministic and lets
+the same schema file serve local review and continuous integration.
+
+Exact set evaluation. Labeled cases pin the full risk identifier set,
+not just the presence of one flag. Over firing is treated as a failure
+on par with missing a risk, because noisy review tools get ignored.
+
+Safe versus advisory rewrites. The dividing line is whether meaning is
+preserved for every row and NULL pattern without knowing author
+intent. Anything that needs a decision, such as a row cap or whether
+unmatched left join rows should survive, is suggested with a snippet
+and left for the author.
+
+## Security and privacy notes
+
+The query text is treated as data. It is never executed, interpolated
+into another statement, or sent anywhere. The demo page runs entirely
+in the browser with sample queries and no external assets. Reports
+echo the query the caller supplied, so callers should treat report
+output with the same care as the query itself when literals carry
+sensitive values.
