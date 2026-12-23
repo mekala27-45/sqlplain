@@ -24,7 +24,7 @@ const NOT_ALIAS = new Set([
 // Clause starters sqlplain names in refusals rather than misparsing.
 const UNSUPPORTED_CLAUSES = new Set([
   "INTO", "FOR", "PIVOT", "UNPIVOT", "LATERAL", "TABLESAMPLE", "QUALIFY",
-  "RETURNING", "CONNECT", "MODEL", "MATCH_RECOGNIZE",
+  "RETURNING", "CONNECT", "MODEL", "MATCH_RECOGNIZE", "NATURAL",
 ]);
 
 class Parser {

@@ -214,6 +214,9 @@ function quoteLiteral(value: LiteralValue): string {
 }
 
 export function renderExpr(expr: Expr, parentPrec = 0): string {
+  // Comparisons cannot be chained in this grammar. Keep parentheses
+  // when a predicate is itself an operand, e.g. 10 + (x IN (1, 2)).
+  const predicate = (sql: string): string => parentPrec >= 4 ? `(${sql})` : sql;
   switch (expr.kind) {
     case "column":
       return expr.table ? `${expr.table}.${expr.name}` : expr.name;
@@ -224,24 +227,27 @@ export function renderExpr(expr: Expr, parentPrec = 0): string {
     case "parameter":
       return expr.raw;
     case "unary": {
-      if (expr.op === "NOT") return `NOT (${renderExpr(expr.expr)})`;
+      if (expr.op === "NOT") return predicate(`NOT (${renderExpr(expr.expr)})`);
+      // Two adjacent minus signs would start a line comment.
+      if (expr.expr.kind === "unary") return `${expr.op}(${renderExpr(expr.expr)})`;
       return `${expr.op}${renderExpr(expr.expr, 8)}`;
     }
     case "binary": {
       const prec = PRECEDENCE[expr.op] ?? 4;
       const text = `${renderExpr(expr.left, prec)} ${expr.op} ${renderExpr(expr.right, prec + 1)}`;
+      if (prec === 4) return predicate(text);
       return prec < parentPrec ? `(${text})` : text;
     }
     case "isNull":
-      return `${renderExpr(expr.expr, 4)} IS ${expr.negated ? "NOT " : ""}NULL`;
+      return predicate(`${renderExpr(expr.expr, 4)} IS ${expr.negated ? "NOT " : ""}NULL`);
     case "isBool":
-      return `${renderExpr(expr.expr, 4)} IS ${expr.negated ? "NOT " : ""}${expr.value ? "TRUE" : "FALSE"}`;
+      return predicate(`${renderExpr(expr.expr, 4)} IS ${expr.negated ? "NOT " : ""}${expr.value ? "TRUE" : "FALSE"}`);
     case "between":
-      return `${renderExpr(expr.expr, 4)} ${expr.negated ? "NOT " : ""}BETWEEN ${renderExpr(expr.low, 5)} AND ${renderExpr(expr.high, 5)}`;
+      return predicate(`${renderExpr(expr.expr, 4)} ${expr.negated ? "NOT " : ""}BETWEEN ${renderExpr(expr.low, 5)} AND ${renderExpr(expr.high, 5)}`);
     case "inList":
-      return `${renderExpr(expr.expr, 4)} ${expr.negated ? "NOT " : ""}IN (${expr.items.map((i) => renderExpr(i)).join(", ")})`;
+      return predicate(`${renderExpr(expr.expr, 4)} ${expr.negated ? "NOT " : ""}IN (${expr.items.map((i) => renderExpr(i)).join(", ")})`);
     case "inSubquery":
-      return `${renderExpr(expr.expr, 4)} ${expr.negated ? "NOT " : ""}IN (${renderQuery(expr.query)})`;
+      return predicate(`${renderExpr(expr.expr, 4)} ${expr.negated ? "NOT " : ""}IN (${renderQuery(expr.query)})`);
     case "exists":
       return `EXISTS (${renderQuery(expr.query)})`;
     case "scalarSubquery":
@@ -262,6 +268,9 @@ export function renderExpr(expr: Expr, parentPrec = 0): string {
       return `${expr.name}(${distinct}${inner})`;
     }
     case "window": {
+      if (expr.frame?.startsWith("WINDOW ")) {
+        return `${renderExpr(expr.call)} OVER ${expr.frame.slice("WINDOW ".length)}`;
+      }
       const parts: string[] = [];
       if (expr.partitionBy.length > 0) {
         parts.push("PARTITION BY " + expr.partitionBy.map((e) => renderExpr(e)).join(", "));

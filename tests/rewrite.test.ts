@@ -112,3 +112,33 @@ test("a predicate referencing a later table stays in the WHERE clause", () => {
   const sql = "SELECT a.id FROM a, b, c WHERE b.id = c.id AND a.id = b.id";
   assert.equal(analyzeSql(sql).rewrites.rewrittenSql, null);
 });
+
+test("lossy rendering keeps otherwise valid changes advisory", () => {
+  for (const expression of ['"group"', "?", "$1", ":value", "INTERVAL '1 day'", "9007199254740993", "2.0", "a || (b * 3)"]) {
+    const { rewrites } = analyzeSql(`SELECT ${expression} FROM t WHERE a = 1 OR a = 2`);
+    assert.equal(rewrites.rewrittenSql, null, expression);
+    const hint = rewrites.suggestions.find((s) => s.id === "or-to-in");
+    assert.equal(hint?.applied, false, expression);
+    assert.equal(hint?.safe, false, expression);
+  }
+});
+
+test("functions, mixed literal types and null comparisons are not combined", () => {
+  for (const condition of [
+    "random() >= 1 AND random() <= 3",
+    "a = 1 OR a = '2'", "a = NULL OR a = 1", "a = 1 AND NULL = NULL", "a >= 1 AND a <= '3'",
+    "a = 1 AND 'Text' = 'text'", "a = NULL", "NULL <> a",
+  ]) {
+    assert.equal(analyzeSql(`SELECT id FROM t WHERE ${condition}`).rewrites.rewrittenSql, null, condition);
+  }
+});
+
+test("DISTINCT can drop when the projection includes all grouped columns", () => {
+  const { rewrites } = analyzeSql("SELECT DISTINCT b, a FROM t GROUP BY a, b");
+  assert.equal(rewrites.rewrittenSql, "SELECT b, a FROM t GROUP BY a, b");
+});
+
+test("a comma join must link the two local tables", () => {
+  const { rewrites } = analyzeSql("SELECT t.id FROM t WHERE EXISTS (SELECT 1 FROM u, v WHERE t.id = v.id)");
+  assert.equal(rewrites.rewrittenSql, null);
+});

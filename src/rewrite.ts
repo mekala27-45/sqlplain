@@ -1,18 +1,15 @@
-// Rewrite suggestions with a hard line between safe and advisory.
-// Safe rewrites preserve meaning for every row and every NULL pattern,
-// so they are applied to a cloned tree and rendered as one rewritten
-// query. Advisory rewrites need intent only the author has, such as a
-// row cap or whether unmatched left join rows should survive, so they
-// are reported with a snippet and never applied silently.
+// Structural edits run on a cloned tree. Changes that depend on
+// intent, dialect or SQL details lost during parsing stay advisory.
 
 import type { Expr, Query, SelectCore } from "./ast.ts";
 import {
-  conjuncts, joinConjuncts, renderExpr, renderQuery,
+  conjuncts, joinConjuncts, renderExpr, renderQuery, tableAlias,
 } from "./ast.ts";
 import { coreHasAggregate } from "./explain.ts";
 import type { Risk } from "./risks.ts";
 import { collectScopes } from "./scope.ts";
 import type { Schema } from "./schema.ts";
+import { tokenize } from "./tokenizer.ts";
 
 export interface Suggestion {
   id: string;
@@ -37,6 +34,18 @@ function sameColumn(a: Expr, b: Expr): boolean {
   return a.kind === "column" && b.kind === "column" && a.name === b.name && a.table === b.table;
 }
 
+function isPredicate(expr: Expr): boolean {
+  return (expr.kind === "binary" && ["=", "<>", "<", ">", "<=", ">="].includes(expr.op))
+    || expr.kind === "isNull" || expr.kind === "isBool"
+    || expr.kind === "between" || expr.kind === "inList"
+    || (expr.kind === "literal" && typeof expr.value === "boolean");
+}
+
+function matchingLiterals(a: Expr, b: Expr): boolean {
+  return a.kind === "literal" && b.kind === "literal" && a.value !== null
+    && b.value !== null && typeof a.value === typeof b.value;
+}
+
 // Transform one expression tree, recording each safe change once per
 // rule so the suggestion list stays readable on wide predicates.
 function transformExpr(
@@ -49,10 +58,13 @@ function transformExpr(
     case "binary": {
       if (expr.op === "AND") {
         const parts = conjuncts(expr).map(recurse);
+        // TRUE AND 7 can evaluate to 1. Dropping TRUE would return 7.
+        const onlyPredicates = parts.every(isPredicate);
         const kept = parts.filter((p) => {
-          const isTrue = (p.kind === "literal" && (p.value === true || p.value === 1))
+          if (!onlyPredicates) return true;
+          const isTrue = (p.kind === "literal" && p.value === true)
             || (p.kind === "binary" && p.op === "=" && p.left.kind === "literal"
-              && p.left.value !== null && renderExpr(p.left) === renderExpr(p.right));
+              && p.right.kind === "literal" && p.left.value === 1 && p.right.value === 1);
           if (isTrue) {
             record({
               id: "drop-true-conjunct", title: "Drop the always true condition",
@@ -72,7 +84,7 @@ function transformExpr(
             const b = kept[j];
             if (a.kind === "binary" && b.kind === "binary"
               && a.op === ">=" && b.op === "<="
-              && a.right.kind === "literal" && b.right.kind === "literal"
+              && matchingLiterals(a.right, b.right)
               && sameColumn(a.left, b.left)) {
               const between: Expr = {
                 kind: "between", expr: a.left, low: a.right, high: b.right, negated: false,
@@ -99,7 +111,7 @@ function transformExpr(
         const first = parts[0];
         if (parts.length >= 2 && first.kind === "binary" && first.op === "="
           && parts.every((p) => p.kind === "binary" && p.op === "=" && sameColumn(p.left, first.left)
-            && p.right.kind === "literal" && p.right.value !== null)) {
+            && matchingLiterals(first.right, p.right))) {
           const inList: Expr = {
             kind: "inList", expr: first.left, negated: false,
             items: parts.map((p) => (p as Extract<Expr, { kind: "binary" }>).right),
@@ -244,16 +256,18 @@ function transformCore(core: SelectCore, record: (s: Suggestion) => void): Selec
   // inner join. Inner join with that ON predicate keeps exactly the
   // rows the comma form plus WHERE kept.
   if (next.from && next.from.joins.length === 1) {
+    const base = tableAlias(next.from.base);
     for (const join of next.from.joins) {
       if (join.type !== "comma" || !next.where) continue;
-      const alias = (join.table.alias ?? join.table.name ?? "").toLowerCase();
+      const alias = tableAlias(join.table);
+      if (!base || !alias || base === alias) continue;
       const parts = conjuncts(next.where);
       const linkIndex = parts.findIndex((part) => {
         if (part.kind !== "binary" || part.op !== "=") return false;
         if (part.left.kind !== "column" || part.right.kind !== "column") return false;
         const left = part.left.table?.toLowerCase();
         const right = part.right.table?.toLowerCase();
-        return !!left && !!right && left !== right && (left === alias || right === alias);
+        return (left === alias && right === base) || (right === alias && left === base);
       });
       if (linkIndex >= 0) {
         const link = parts[linkIndex];
@@ -383,6 +397,7 @@ export function suggestRewrites(
   query: Query,
   risks: Risk[],
   schema: Schema | null,
+  source?: string,
 ): RewriteResult {
   const suggestions: Suggestion[] = [];
   const seen = new Set<string>();
@@ -393,9 +408,24 @@ export function suggestRewrites(
     suggestions.push(s);
   };
   const rewritten = transformQuery(clone(query), record);
-  const rewrittenSql = suggestions.some((s) => s.applied) ? renderQuery(rewritten) : null;
+  // The AST drops identifier quotes and interval syntax, and JS numbers can
+  // lose precision or scale. Concatenation precedence varies by dialect.
+  const canRender = suggestions.some((s) => s.applied) && source !== undefined
+    && !tokenize(source).some((t) =>
+      t.kind === "quotedIdentifier" || t.kind === "parameter"
+      || (t.kind === "keyword" && t.upper === "INTERVAL")
+      || (t.kind === "operator" && t.text === "||")
+      || (t.kind === "number" && (!Number.isSafeInteger(Number(t.text)) || String(Number(t.text)) !== t.text))
+    );
+  if (!canRender) {
+    for (const s of suggestions) {
+      if (!s.applied) continue;
+      s.safe = s.applied = false;
+      s.rationale = "Check this edit in the original SQL. Rendering the whole query may change its meaning.";
+    }
+  }
   return {
     suggestions: [...suggestions, ...advisorySuggestions(query, risks, schema)],
-    rewrittenSql,
+    rewrittenSql: canRender ? renderQuery(rewritten) : null,
   };
 }

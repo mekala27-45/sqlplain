@@ -27,7 +27,7 @@ export function analyzeSql(sql: string, schema: Schema | null = null): Analysis 
   const query = parseSql(sql);
   const explanation = explainQuery(query, schema);
   const risks = findRisks(query, schema);
-  const rewrites = suggestRewrites(query, risks, schema);
+  const rewrites = suggestRewrites(query, risks, schema, sql);
   return {
     sql,
     canonicalSql: renderQuery(query),
