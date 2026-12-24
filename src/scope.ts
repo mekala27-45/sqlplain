@@ -4,7 +4,7 @@
 // subquery), and the columns that alias exposes when they are known.
 
 import type { Expr, Query, SelectCore, TableRef } from "./ast.ts";
-import { outputColumns, scopeRefs, tableAlias } from "./ast.ts";
+import { groupExpressions, outputColumns, scopeRefs, tableAlias } from "./ast.ts";
 import type { ColumnInfo, Schema, TableInfo } from "./schema.ts";
 
 export interface AliasInfo {
@@ -149,7 +149,7 @@ export function expressionSubqueries(core: SelectCore): { query: Query; label: s
     for (const join of core.from.joins) scan(join.on, "JOIN ON");
   }
   scan(core.where, "WHERE");
-  for (const g of core.groupBy) scan(g, "GROUP BY");
+  for (const g of groupExpressions(core.groupBy)) scan(g, "GROUP BY");
   scan(core.having, "HAVING");
   return out;
 }

@@ -3,7 +3,7 @@
 
 import type { Expr, Query, SelectCore } from "./ast.ts";
 import {
-  conjuncts, joinConjuncts, renderExpr, renderQuery, tableAlias,
+  conjuncts, isGrouping, joinConjuncts, renderExpr, renderQuery, tableAlias,
 } from "./ast.ts";
 import { coreHasAggregate } from "./explain.ts";
 import type { Risk } from "./risks.ts";
@@ -229,7 +229,9 @@ function transformCore(core: SelectCore, record: (s: Suggestion) => void): Selec
     ...core,
     items: core.items.map((i) => ({ ...i, expr: transformExpr(i.expr, record) })),
     where: core.where ? transformExpr(core.where, record) : null,
-    groupBy: core.groupBy.map((g) => transformExpr(g, record)),
+    groupBy: core.groupBy.map((g) => isGrouping(g)
+      ? { ...g, groups: g.groups.map((keys) => keys.map((key) => transformExpr(key, record))) }
+      : transformExpr(g, record)),
     having: core.having ? transformExpr(core.having, record) : null,
     from: core.from
       ? {
@@ -287,10 +289,13 @@ function transformCore(core: SelectCore, record: (s: Suggestion) => void): Selec
 
   // DISTINCT over exactly the grouped columns removes nothing, because
   // grouping already yields one row per combination.
-  if (next.distinct && next.groupBy.length > 0 && !coreHasAggregate(next)) {
+  // Subtotals can duplicate detail rows with NULL keys. Repeated sets
+  // can also return identical rows, so keep DISTINCT for both forms.
+  if (next.distinct && next.groupBy.length > 0 && !coreHasAggregate(next)
+      && next.groupBy.every((g) => g.kind === "column")) {
     const grouped = new Set(next.groupBy.map((g) => renderExpr(g)));
     const selected = new Set(next.items.map((i) => renderExpr(i.expr)));
-    if (next.groupBy.every((g) => g.kind === "column") && selected.size === grouped.size
+    if (selected.size === grouped.size
       && [...selected].every((s) => grouped.has(s))) {
       next.distinct = false;
       record({

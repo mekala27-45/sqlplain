@@ -33,6 +33,7 @@ when column types and relationships matter.
 - Common table expressions, including recursive ones
 - Aggregates with GROUP BY and HAVING, window functions with
   PARTITION BY, ORDER BY, frames, and named WINDOW definitions
+- ROLLUP, GROUPING SETS, composite rollup keys and grand totals
 - UNION, INTERSECT, and EXCEPT, with trailing ORDER BY and LIMIT
   applied to the combined result
 - Quoted identifiers, string escapes, and comments
@@ -40,6 +41,27 @@ when column types and relationships matter.
 Anything outside that subset is refused by name. INSERT, UPDATE,
 DELETE, and schema changes are refused as unsupported rather than half
 explained, and malformed SQL is refused with a line and column.
+
+## Review subtotals
+
+```sql
+SELECT status, customer_id, GROUPING(customer_id) AS subtotal,
+       SUM(total_cents) AS total
+FROM orders
+GROUP BY ROLLUP(status, customer_id)
+```
+
+This query groups orders by status and customer, then by status alone,
+and finally across all orders. The report counts three grouping sets.
+The number of rows depends on the data. A customer ID of NULL could come
+from an order or a subtotal. The `subtotal` flag is 1 when the grouping
+set omits the customer ID, including on the grand total.
+
+Write `GROUP BY GROUPING SETS ((status, customer_id), (status), ())`
+for those same three levels. Use `GROUP BY status, ROLLUP(customer_id)`
+to keep status in every group and omit the overall total. SQLPlain keeps
+repeated sets and preserves SELECT DISTINCT because two levels can
+produce identical values.
 
 ## Risk flags
 
@@ -215,7 +237,7 @@ node --test
 node src/cli.ts eval
 ```
 
-The evaluation set holds 33 labeled cases. Each one pins the exact set
+The evaluation set holds 38 labeled cases. Each one pins the exact set
 of risk identifiers, so a rule that starts over firing or goes quiet
 fails loudly. Refusal cases pin whether the query was unsupported or
 malformed, because those need different responses from the author.
@@ -247,6 +269,9 @@ More detail in [docs/architecture.md](docs/architecture.md).
 
 ## Limits
 
+- CUBE and grouping operations nested inside other grouping operations
+  are outside the supported subset. The analyzer counts grouping sets
+  without checking an engine's limit on how many it can execute.
 - One SELECT statement at a time. Dialect specific syntax such as
   PIVOT, QUALIFY, LATERAL, table functions, and aggregate FILTER is
   refused rather than approximated.
@@ -257,7 +282,3 @@ More detail in [docs/architecture.md](docs/architecture.md).
   and only shape risks fire.
 - The risk score weights severity classes. It does not estimate rows,
   cost, or latency.
-
-## Roadmap
-
-- GROUP BY ROLLUP and GROUPING SETS support.

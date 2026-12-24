@@ -6,7 +6,7 @@
 // than no explanation at all.
 
 import type {
-  Cte, Expr, FromClause, JoinClause, JoinType, OrderItem, Query,
+  Cte, Expr, FromClause, GroupItem, JoinClause, JoinType, OrderItem, Query,
   SelectCore, SelectItem, TableRef, WindowDef,
 } from "./ast.ts";
 import { SqlRefusal, tokenize, unquoteIdentifier, unquoteString, UNSUPPORTED_STARTERS } from "./tokenizer.ts";
@@ -275,14 +275,12 @@ class Parser {
     let where: Expr | null = null;
     if (this.eatKeyword("WHERE")) where = this.parseExpr();
 
-    const groupBy: Expr[] = [];
+    const groupBy: GroupItem[] = [];
     if (this.eatKeyword("GROUP")) {
       this.expectKeyword("BY");
-      if (this.atKeyword("ROLLUP") || this.atKeyword("CUBE") || this.peek().upper === "GROUPING") {
-        this.refuse("GROUP BY ROLLUP, CUBE, and GROUPING SETS are outside the supported subset.");
-      }
-      groupBy.push(this.parseExpr());
-      while (this.eatPunct(",")) groupBy.push(this.parseExpr());
+      do {
+        groupBy.push(this.parseGroupItem());
+      } while (this.eatPunct(","));
     }
 
     let having: Expr | null = null;
@@ -306,6 +304,73 @@ class Parser {
       this.refuse(`The ${tok.upper} clause is outside the supported SELECT subset.`);
     }
     return { distinct, items, from, where, groupBy, having, windows };
+  }
+
+  // These are contextual words. A column named rollup or a quoted function
+  // is still an ordinary expression outside the grouping syntax.
+  private groupingKind(offset = 0): "rollup" | "groupingSets" | null {
+    const first = this.peek(offset), second = this.peek(offset + 1);
+    if (first.kind !== "identifier") return null;
+    if (first.upper === "GROUPING" && second.kind === "identifier" && second.upper === "SETS") {
+      return "groupingSets";
+    }
+    if (second.text !== "(") return null;
+    if (first.upper === "CUBE") this.refuse("GROUP BY CUBE is outside the supported subset.");
+    return first.upper === "ROLLUP" ? "rollup" : null;
+  }
+
+  private parseGroupItem(): GroupItem {
+    const kind = this.groupingKind();
+    if (!kind) {
+      if (this.atPunct("(") && this.peek(1).text === ")") {
+        this.next();
+        this.next();
+        return { kind: "groupingSets", groups: [[]] };
+      }
+      return this.parseGroupingKey();
+    }
+    this.next();
+    if (kind === "groupingSets") this.next();
+    this.expectPunct("(");
+    const groups: Expr[][] = [];
+    do {
+      groups.push(this.parseGroupingUnit(kind === "groupingSets"));
+    } while (this.eatPunct(","));
+    this.expectPunct(")");
+    return { kind, groups };
+  }
+
+  private parseGroupingKey(): Expr {
+    let offset = 0;
+    while (this.peek(offset).text === "(") offset++;
+    if (this.groupingKind(offset)) this.refuse("Nested grouping operations are outside the supported subset.");
+    const expr = this.parseExpr();
+    if (expr.kind === "star") this.fail("Expected a grouping expression instead of *.");
+    return expr;
+  }
+
+  private parseGroupingUnit(allowEmpty: boolean): Expr[] {
+    if (!this.atPunct("(")) return [this.parseGroupingKey()];
+    // Let the expression parser handle (a + b) * c and calls with commas.
+    // Only () and a top-level comma make this a grouping tuple.
+    let depth = 0;
+    for (let i = 1; ; i++) {
+      const tok = this.peek(i);
+      if (tok.kind === "eof") this.fail("Unclosed grouping expression.");
+      if (tok.kind !== "punct") continue;
+      if (depth === 0 && (tok.text === "," || tok.text === ")")) {
+        if (i > 1 && tok.text === ")") return [this.parseGroupingKey()];
+        break;
+      }
+      if (tok.text === "(") depth++;
+      if (tok.text === ")") depth--;
+    }
+    this.expectPunct("(");
+    if (allowEmpty && this.eatPunct(")")) return [];
+    const keys = [this.parseGroupingKey()];
+    while (this.eatPunct(",")) keys.push(this.parseGroupingKey());
+    this.expectPunct(")");
+    return keys;
   }
 
   private parseSelectItem(): SelectItem {
