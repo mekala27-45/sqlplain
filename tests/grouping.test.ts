@@ -61,6 +61,45 @@ test("subtotal expressions support GROUPING, projection aliases and qualified ke
   }
 });
 
+test("grouping compares literal values without folding case or losing numeric digits", () => {
+  for (const [a, b] of [
+    ["status = 'PAID'", "status = 'paid'"],
+    ["COALESCE(status, 'O''Brien')", "COALESCE(status, 'o''brien')"],
+    ["id + 9007199254740992", "id + 9007199254740993"],
+    ["status = :Paid", "status = :paid"],
+  ]) {
+    const sql = `SELECT ${a} AS bucket, GROUPING(${a}) AS flag FROM orders GROUP BY CUBE(${b})`;
+    const risks = analyze(sql).risks.map((r) => r.id);
+    assert.ok(risks.includes("invalid-grouping"), sql);
+    assert.ok(risks.includes("ungrouped-column"), sql);
+  }
+});
+
+test("qualifying columns inside the same grouping expression preserves its identity", () => {
+  const key = "LOWER(COALESCE(o.status, 'Other'))";
+  const sql = `SELECT ${key} AS bucket, GROUPING(${key}) AS flag, COUNT(*) FROM orders o `
+    + "GROUP BY ROLLUP(lower(coalesce(status, 'Other'))) "
+    + `HAVING GROUPING(${key}) = 0 ORDER BY GROUPING(${key}) LIMIT 10`;
+  for (const schema of [SAMPLE_SCHEMA, null]) {
+    const result = analyzeSql(sql, schema);
+    assert.deepEqual(result.risks.filter((r) => r.severity === "high"), []);
+    assert.ok(result.canonicalSql.includes(key));
+  }
+  const joined = analyze("SELECT GROUPING(LOWER(a.status)) FROM orders a JOIN orders b ON a.id = b.id "
+    + "GROUP BY ROLLUP(LOWER(b.status))");
+  assert.ok(joined.risks.some((r) => r.id === "invalid-grouping"));
+});
+
+test("only the actual primary key in every grouping set determines other fields", () => {
+  const sql = "SELECT o.total_cents, COUNT(*) AS n FROM orders o GROUP BY GROUPING SETS ";
+  for (const keys of ["((id), (o.id, status))", "((o.id), (id))"]) {
+    assert.ok(!analyze(sql + keys).risks.some((r) => r.id === "ungrouped-column"), keys);
+  }
+  for (const keys of ["((id), (id + 0))", "((o.id), (LOWER(status)))"]) {
+    assert.ok(analyze(sql + keys).risks.some((r) => r.id === "ungrouped-column"), keys);
+  }
+});
+
 test("strict review still checks keys inside each unit and each GROUPING argument", () => {
   for (const [sql, id, clause] of [
     ["SELECT COUNT(*) FROM orders GROUP BY ROLLUP(status, typo)", "unknown-column", "GROUP BY"],
