@@ -68,6 +68,12 @@ Compared with the rollup above, this adds totals per customer across
 all statuses. A tuple counts as one unit, so `CUBE((country, city), year)`
 also gives four sets. Country and city always appear or disappear together.
 
+Grouping checks compare parsed expressions. With `FROM orders o`,
+`GROUPING(LOWER(o.status))` matches `CUBE(lower(status))` when the
+column resolves to that source. String literals keep their case, so
+`status = 'PAID'` and `status = 'paid'` are different keys. This check
+does not infer equivalent expressions from database collations or algebra.
+
 ## Risk flags
 
 High severity means wrong rows or a runaway scan: cartesian joins,

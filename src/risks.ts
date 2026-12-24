@@ -130,16 +130,44 @@ function indexedLookups(scope: CoreScope): Set<Expr> {
   return matches;
 }
 
-// Match a bare key with its qualified form when the source is unambiguous.
+// Preserve expression structure and literal spelling. Only identifier names
+// fold case. Never resolve the columns of a nested query in the outer scope.
 function groupName(scope: CoreScope, expr: Expr): string {
-  if (expr.kind === "column" && !expr.table) {
-    const resolved = resolveColumn(scope, null, expr.name);
-    if (resolved.status === "resolved") return `${resolved.matches[0].alias}.${expr.name.toLowerCase()}`;
-    if (resolved.status === "unverifiable" && scope.aliases.size === 1) {
-      return `${[...scope.aliases.keys()][0]}.${expr.name.toLowerCase()}`;
+  function parts(node: Expr): unknown[] {
+    const kind = node.kind;
+    switch (node.kind) {
+      case "column": {
+        let table = node.table?.toLowerCase() ?? null;
+        if (!table) {
+          const resolved = resolveColumn(scope, null, node.name);
+          if (resolved.status === "resolved") table = resolved.matches[0].alias;
+          else if (resolved.status === "unverifiable" && scope.aliases.size === 1) {
+            table = [...scope.aliases.keys()][0];
+          }
+        }
+        return [kind, table, node.name.toLowerCase()];
+      }
+      case "literal":
+      case "parameter": return [kind, node.raw];
+      case "star": return [kind, node.table?.toLowerCase()];
+      case "binary": return [kind, node.op, parts(node.left), parts(node.right)];
+      case "unary": return [kind, node.op, parts(node.expr)];
+      case "isNull": return [kind, node.negated, parts(node.expr)];
+      case "isBool": return [kind, node.negated, node.value, parts(node.expr)];
+      case "between": return [kind, node.negated, parts(node.expr), parts(node.low), parts(node.high)];
+      case "inList": return [kind, node.negated, parts(node.expr), node.items.map(parts)];
+      case "case": return [kind, node.operand && parts(node.operand),
+        node.whens.map((w) => [parts(w.when), parts(w.then)]), node.elseExpr && parts(node.elseExpr)];
+      case "cast": return [kind, node.typeName.toLowerCase(), parts(node.expr)];
+      case "extract": return [kind, node.field.toLowerCase(), parts(node.expr)];
+      case "function": return [kind, node.name.toLowerCase(), node.distinct, node.star, node.args.map(parts)];
+      case "inSubquery": return [kind, node.negated, parts(node.expr), node.query];
+      case "exists":
+      case "scalarSubquery": return [kind, node.query];
+      case "window": return [kind, node];
     }
   }
-  return renderExpr(expr).toLowerCase();
+  return JSON.stringify(parts(expr), (key, value) => key === "span" ? undefined : value);
 }
 
 // A primary key can determine the other fields only if it survives every
@@ -174,7 +202,8 @@ function usesOnlyGroupedValues(
     const resolved = resolveColumn(scope, node.table, node.name);
     const info = resolved.status === "resolved" ? resolved.matches[0].info : null;
     valid = !!info?.table && info.table.primaryKey.length > 0
-      && info.table.primaryKey.every((k) => required.has(`${info.alias}.${k}`));
+      && info.table.primaryKey.every((name) =>
+        required.has(groupName(scope, { kind: "column", table: info.alias, name })));
   });
   return valid;
 }
