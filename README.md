@@ -7,6 +7,16 @@ safe to apply mechanically versus which need the author to decide.
 
 Live demo: https://mekala27-45.github.io/sqlplain/
 
+Try the ROLLUP and CUBE presets with the same two keys. The first gives
+three grouping sets and the second gives four. The browser uses the CLI
+parser and checks SQL locally without sending it to a database. Enable
+the sample schema only for queries against the example store.
+
+After changing the analyzer, run `node scripts/build-demo.mjs` with Node 24
+and commit the regenerated modules in `docs/engine`. Run `node --test`
+to compare browser reports and refusals against the CLI evaluation cases.
+Serve `docs/` over HTTP to preview the ES modules locally.
+
 ## Why this exists
 
 Query review usually fails in predictable places. A comma join loses its
