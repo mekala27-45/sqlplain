@@ -74,12 +74,36 @@ export interface WindowDef {
   frame: string | null;
 }
 
+// One ROLLUP unit may contain several expressions that disappear together.
+// GROUPING SETS alternatives retain order, repetitions and the empty set.
+export type Grouping = { kind: "rollup" | "groupingSets"; groups: Expr[][] };
+export type GroupItem = Expr | Grouping;
+
+export function isGrouping(item: GroupItem): item is Grouping {
+  return item.kind === "rollup" || item.kind === "groupingSets";
+}
+
+export function groupExpressions(items: GroupItem[]): Expr[] {
+  return items.flatMap((item) => isGrouping(item) ? item.groups.flat() : [item]);
+}
+
+export function renderGroupBy(items: GroupItem[]): string {
+  return items.map((item) => {
+    if (!isGrouping(item)) return renderExpr(item);
+    const units = item.groups.map((keys) => {
+      const sql = keys.map((key) => renderExpr(key)).join(", ");
+      return item.kind === "rollup" && keys.length === 1 ? sql : `(${sql})`;
+    });
+    return `${item.kind === "rollup" ? "ROLLUP" : "GROUPING SETS"} (${units.join(", ")})`;
+  }).join(", ");
+}
+
 export interface SelectCore {
   distinct: boolean;
   items: SelectItem[];
   from: FromClause | null;
   where: Expr | null;
-  groupBy: Expr[];
+  groupBy: GroupItem[];
   having: Expr | null;
   windows: WindowDef[];
 }
@@ -124,8 +148,8 @@ export function isWindowCall(expr: Expr): boolean {
 
 // Walk an expression without descending into subqueries. Subqueries get
 // their own scope, so callers that care handle them separately.
-export function walkExpr(expr: Expr, visit: (e: Expr) => void): void {
-  visit(expr);
+export function walkExpr(expr: Expr, visit: (e: Expr) => void | "skip"): void {
+  if (visit(expr) === "skip") return;
   switch (expr.kind) {
     case "binary":
       walkExpr(expr.left, visit);
@@ -334,7 +358,7 @@ export function renderQuery(query: Query): string {
   }
   if (core.where) parts.push("WHERE " + renderExpr(core.where));
   if (core.groupBy.length > 0) {
-    parts.push("GROUP BY " + core.groupBy.map((e) => renderExpr(e)).join(", "));
+    parts.push("GROUP BY " + renderGroupBy(core.groupBy));
   }
   if (core.having) parts.push("HAVING " + renderExpr(core.having));
   if (core.windows.length > 0) {

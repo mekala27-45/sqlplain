@@ -35,6 +35,14 @@ either explained completely or refused with a named reason.
 
 ## Decisions and tradeoffs
 
+Grouping sets stay compact. A rollup stores a list of units. A composite
+unit such as `(country, city)` drops both keys in one step. An explicit
+set list stores each alternative, including repeated and empty ones.
+The explanation multiplies the choice counts without generating their
+Cartesian product. The scope checker visits the expressions as written.
+Only primary keys present in every grouping set can determine other
+fields in a subtotal. Rewrites preserve each unit and its position.
+
 Refusal over approximation. A partial explanation of a statement the
 parser does not fully understand would teach the wrong mental model.
 Naming the unsupported construct lets the author simplify the query or

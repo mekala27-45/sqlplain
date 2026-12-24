@@ -4,7 +4,7 @@
 
 import type { Expr, Query, SelectCore } from "./ast.ts";
 import {
-  conjuncts, exprContains, isAggregateCall, renderExpr, renderOrderItem,
+  conjuncts, exprContains, isAggregateCall, isGrouping, renderExpr, renderGroupBy, renderOrderItem,
   scopeRefs, tableAlias, walkExpr,
 } from "./ast.ts";
 import type { CoreScope } from "./scope.ts";
@@ -63,6 +63,25 @@ export function coreHasAggregate(core: SelectCore): boolean {
 
 export function coreHasWindow(core: SelectCore): boolean {
   return core.items.some((i) => exprContains(i.expr, (e) => e.kind === "window"));
+}
+
+// Count grouping sets without materializing their Cartesian product.
+// Repeated levels count separately. A plain key prevents a global total.
+function groupingSummary(core: SelectCore): string {
+  let count = 1n;
+  let grandTotal = true;
+  for (const item of core.groupBy) {
+    if (!isGrouping(item)) {
+      grandTotal = false;
+    } else if (item.kind === "rollup") {
+      count *= BigInt(item.groups.length + 1);
+    } else {
+      count *= BigInt(item.groups.length);
+      if (!item.groups.some((keys) => keys.length === 0)) grandTotal = false;
+    }
+  }
+  return `It computes ${count} grouping set${count === 1n ? "" : "s"} before HAVING and DISTINCT`
+    + (grandTotal ? ", including a grand total." : ".");
 }
 
 function explainScope(scope: CoreScope, cards: ClauseCard[]): void {
@@ -128,11 +147,22 @@ function explainScope(scope: CoreScope, cards: ClauseCard[]): void {
     });
   }
 
-  if (core.groupBy.length > 0) {
+  if (core.groupBy.some(isGrouping)) {
+    const details = [groupingSummary(core)];
+    if (core.groupBy.some((item) => item.kind === "rollup")) {
+      details.push("ROLLUP starts with all its keys and drops one unit at a time from the right.");
+    }
+    details.push("Comma-separated items combine every choice. Repeated sets can repeat rows.");
+    details.push("An omitted key appears as NULL. GROUPING(key) distinguishes it from a NULL in the data.");
+    cards.push({
+      scope: label, clause: "GROUP BY", title: "Computes separate groups for each set",
+      detail: details.join(" "), sql: renderGroupBy(core.groupBy),
+    });
+  } else if (core.groupBy.length > 0) {
     cards.push({
       scope: label, clause: "GROUP BY", title: "Collapses rows into groups",
-      detail: `Rows sharing the same ${core.groupBy.map(describeExpr).join(", ")} become one result row, and aggregates in SELECT are computed per group.`,
-      sql: core.groupBy.map(describeExpr).join(", "),
+      detail: `Rows sharing the same ${renderGroupBy(core.groupBy)} become one result row, and aggregates in SELECT are computed per group.`,
+      sql: renderGroupBy(core.groupBy),
     });
   } else if (coreHasAggregate(core)) {
     cards.push({
@@ -243,8 +273,10 @@ function plainSummary(query: Query, scopes: CoreScope[]): string {
   if (core.where) {
     sentences.push(`Only rows where ${renderExpr(core.where)} survive.`);
   }
-  if (core.groupBy.length > 0) {
-    sentences.push(`Surviving rows are grouped by ${core.groupBy.map(renderExpr).join(", ")}, one result row per group.`);
+  if (core.groupBy.some(isGrouping)) {
+    sentences.push(groupingSummary(core));
+  } else if (core.groupBy.length > 0) {
+    sentences.push(`Surviving rows are grouped by ${renderGroupBy(core.groupBy)}, one result row per group.`);
   } else if (coreHasAggregate(core)) {
     sentences.push("All surviving rows collapse into a single aggregate row.");
   }
@@ -261,7 +293,9 @@ function plainSummary(query: Query, scopes: CoreScope[]): string {
   }
   if (query.limit !== null && query.limit >= 0) {
     sentences.push(`At most ${query.limit} row${query.limit === 1 ? "" : "s"} ${query.limit === 1 ? "is" : "are"} returned${query.offset ? ` after skipping ${query.offset}` : ""}.`);
-  } else if (query.limit === null && !query.limitAll) {
+  } else if (query.limit === null && !query.limitAll && (query.setOp ||
+      !core.groupBy.length || !core.groupBy.every((item) =>
+        isGrouping(item) && item.groups.every((keys) => keys.length === 0)))) {
     sentences.push("Nothing caps how many rows come back.");
   }
   return sentences.join(" ");

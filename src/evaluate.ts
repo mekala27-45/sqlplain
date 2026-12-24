@@ -19,6 +19,31 @@ export interface EvalCase {
 
 export const EVAL_CASES: EvalCase[] = [
   {
+    name: "rollup with detail, subtotals and grand total",
+    sql: "SELECT status, customer_id, SUM(total_cents) AS total FROM orders GROUP BY ROLLUP(status, customer_id) ORDER BY status, customer_id LIMIT 50",
+    useSchema: true, expectedRisks: [], summaryIncludes: "3 grouping sets",
+  },
+  {
+    name: "missing column in a grouping alternative",
+    sql: "SELECT COUNT(*) FROM orders GROUP BY GROUPING SETS ((status), (typo), ())",
+    useSchema: true, expectedRisks: ["unknown-column", "unbounded-result"],
+  },
+  {
+    name: "grouping argument outside the grouping keys",
+    sql: "SELECT COUNT(*) FROM orders GROUP BY ROLLUP(status) HAVING GROUPING(customer_id) = 0",
+    useSchema: true, expectedRisks: ["invalid-grouping", "unbounded-result"],
+  },
+  {
+    name: "empty alternatives list",
+    sql: "SELECT COUNT(*) FROM orders GROUP BY GROUPING SETS ()",
+    useSchema: false, refusal: "invalid",
+  },
+  {
+    name: "unsupported cube after a plain key",
+    sql: "SELECT COUNT(*) FROM orders GROUP BY customer_id, CUBE(status)",
+    useSchema: false, refusal: "unsupported",
+  },
+  {
     name: "clean bounded join",
     sql: "SELECT o.id, c.name FROM orders o JOIN customers c ON c.id = o.customer_id WHERE o.status = 'paid' ORDER BY o.id LIMIT 50",
     useSchema: true, expectedRisks: [],

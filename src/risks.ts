@@ -6,7 +6,7 @@
 
 import type { Expr, Query, SelectCore } from "./ast.ts";
 import {
-  AGGREGATES, columnRefs, conjuncts, exprContains, isAggregateCall,
+  AGGREGATES, columnRefs, conjuncts, exprContains, groupExpressions, isAggregateCall, isGrouping,
   outputColumns, renderExpr, scopeRefs, tableAlias, walkExpr,
 } from "./ast.ts";
 import { coreHasAggregate } from "./explain.ts";
@@ -78,7 +78,7 @@ function predicateExprs(core: SelectCore): { expr: Expr; clause: string }[] {
 function allClauseExprs(core: SelectCore): { expr: Expr; clause: string }[] {
   const out = predicateExprs(core);
   for (const item of core.items) out.push({ expr: item.expr, clause: "SELECT" });
-  for (const g of core.groupBy) out.push({ expr: g, clause: "GROUP BY" });
+  for (const g of groupExpressions(core.groupBy)) out.push({ expr: g, clause: "GROUP BY" });
   return out;
 }
 
@@ -128,6 +128,55 @@ function indexedLookups(scope: CoreScope): Set<Expr> {
   }
   if (scope.core.where) visit(scope.core.where);
   return matches;
+}
+
+// Match a bare key with its qualified form when the source is unambiguous.
+function groupName(scope: CoreScope, expr: Expr): string {
+  if (expr.kind === "column" && !expr.table) {
+    const resolved = resolveColumn(scope, null, expr.name);
+    if (resolved.status === "resolved") return `${resolved.matches[0].alias}.${expr.name.toLowerCase()}`;
+    if (resolved.status === "unverifiable" && scope.aliases.size === 1) {
+      return `${[...scope.aliases.keys()][0]}.${expr.name.toLowerCase()}`;
+    }
+  }
+  return renderExpr(expr).toLowerCase();
+}
+
+// A primary key can determine the other fields only if it survives every
+// subtotal. A rollup drops all of its keys at its last level.
+function requiredKeys(scope: CoreScope): Set<string> {
+  const required = new Set<string>();
+  for (const item of scope.core.groupBy) {
+    if (!isGrouping(item)) required.add(groupName(scope, item));
+    else if (item.kind === "groupingSets") {
+      const counts = new Map<string, number>();
+      for (const set of item.groups) {
+        for (const key of new Set(set.map((g) => groupName(scope, g)))) {
+          counts.set(key, (counts.get(key) ?? 0) + 1);
+        }
+      }
+      for (const [key, count] of counts) if (count === item.groups.length) required.add(key);
+    }
+  }
+  return required;
+}
+
+function usesOnlyGroupedValues(
+  scope: CoreScope, expr: Expr, grouped: Set<string>, required: Set<string>,
+): boolean {
+  let valid = true;
+  walkExpr(expr, (node) => {
+    if (!valid || isAggregateCall(node) || node.kind === "window") return "skip";
+    // GROUPING arguments are checked in all clauses below.
+    if (node.kind === "function" && node.name.toLowerCase() === "grouping") return "skip";
+    if (grouped.has(groupName(scope, node))) return "skip";
+    if (node.kind !== "column") return;
+    const resolved = resolveColumn(scope, node.table, node.name);
+    const info = resolved.status === "resolved" ? resolved.matches[0].info : null;
+    valid = !!info?.table && info.table.primaryKey.length > 0
+      && info.table.primaryKey.every((k) => required.has(`${info.alias}.${k}`));
+  });
+  return valid;
 }
 
 function checkScope(scope: CoreScope, schema: Schema | null, risks: Risk[], matchIndexes: boolean): void {
@@ -417,7 +466,8 @@ function checkScope(scope: CoreScope, schema: Schema | null, risks: Risk[], matc
           });
         }
       }
-      if (node.kind === "function" && !AGGREGATES.has(node.name.toLowerCase())) {
+      if (node.kind === "function" && !AGGREGATES.has(node.name.toLowerCase())
+          && !(clause === "HAVING" && node.name.toLowerCase() === "grouping")) {
         const wrapsColumn = node.args.some((a) => columnRefs(a).length > 0);
         if (wrapsColumn && !indexed?.has(node)) {
           add({
@@ -491,7 +541,8 @@ function checkScope(scope: CoreScope, schema: Schema | null, risks: Risk[], matc
     }
   };
   misplaced(core.where, "WHERE");
-  for (const g of core.groupBy) misplaced(g, "GROUP BY");
+  const keys = groupExpressions(core.groupBy);
+  for (const g of keys) misplaced(g, "GROUP BY");
   if (core.having && exprContains(core.having, (e) => e.kind === "window")) {
     misplaced(core.having, "HAVING");
   }
@@ -512,24 +563,28 @@ function checkScope(scope: CoreScope, schema: Schema | null, risks: Risk[], matc
   }
 
   // Ungrouped columns beside aggregates.
-  if (coreHasAggregate(core) && core.groupBy.length > 0) {
-    const grouped = new Set(core.groupBy.map((g) => renderExpr(g).toLowerCase()));
+  const extended = core.groupBy.some(isGrouping);
+  const grouped = new Set(keys.map((g) => groupName(scope, g)));
+  for (const { expr, clause } of expressions) {
+    walkExpr(expr, (node) => {
+      if (node.kind !== "function" || node.name.toLowerCase() !== "grouping") return;
+      if (["SELECT", "HAVING", "ORDER BY"].includes(clause) && !node.distinct
+          && node.args.length && node.args.every((arg) => grouped.has(groupName(scope, arg)))) return;
+      add({
+        id: "invalid-grouping", severity: "high", clause, evidence: renderExpr(node),
+        message: "GROUPING needs one or more grouping expressions from this query level.",
+        fix: "Use GROUPING in SELECT, HAVING or ORDER BY with the same expressions as GROUP BY.",
+      });
+    });
+  }
+  if ((coreHasAggregate(core) || extended) && core.groupBy.length > 0) {
+    const required = requiredKeys(scope);
+    const aliases = new Set(keys.flatMap((key) =>
+      key.kind === "column" && !key.table && resolveColumn(scope, null, key.name).status !== "resolved"
+        ? [key.name.toLowerCase()] : []));
     for (const item of core.items) {
-      if (exprContains(item.expr, isAggregateCall)) continue;
-      if (exprContains(item.expr, (e) => e.kind === "window")) continue;
-      if (item.expr.kind === "literal" || item.expr.kind === "star") continue;
-      if (grouped.has(renderExpr(item.expr).toLowerCase())) continue;
-      // Grouping by a primary key determines the rest of that table.
-      let determined = false;
-      if (item.expr.kind === "column" && item.expr.table) {
-        const info = scope.aliases.get(item.expr.table.toLowerCase());
-        if (info?.table && info.table.primaryKey.length > 0
-          && info.table.primaryKey.every((k) =>
-            grouped.has(`${info.alias}.${k}`) || grouped.has(k))) {
-          determined = true;
-        }
-      }
-      if (!determined) {
+      if (item.alias && aliases.has(item.alias.toLowerCase())) continue;
+      if (!usesOnlyGroupedValues(scope, item.expr, grouped, required)) {
         add({
           id: "ungrouped-column", severity: "high", clause: "SELECT",
           evidence: renderExpr(item.expr),
@@ -632,8 +687,10 @@ function checkScope(scope: CoreScope, schema: Schema | null, risks: Risk[], matc
 
   // Result size and determinism, judged on the outermost query shape.
   const isOuter = scope.label === "Main query";
-  const singleAggregateRow = coreHasAggregate(core) && core.groupBy.length === 0 && !query.setOp;
-  if (isOuter && query.limit === null && !query.limitAll && !singleAggregateRow) {
+  const boundedGroups = !query.setOp && keys.length === 0 && (coreHasAggregate(core) || extended);
+  const singleAggregateRow = boundedGroups && core.groupBy.every((item) =>
+    isGrouping(item) && item.groups.length === 1);
+  if (isOuter && query.limit === null && !query.limitAll && !boundedGroups) {
     add({
       id: "unbounded-result", severity: "medium", clause: "LIMIT",
       evidence: "(no LIMIT)",
