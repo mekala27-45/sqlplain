@@ -73,6 +73,8 @@ function groupingSummary(core: SelectCore): string {
   for (const item of core.groupBy) {
     if (!isGrouping(item)) {
       grandTotal = false;
+    } else if (item.kind === "cube") {
+      count *= 2n ** BigInt(item.groups.length);
     } else if (item.kind === "rollup") {
       count *= BigInt(item.groups.length + 1);
     } else {
@@ -151,6 +153,9 @@ function explainScope(scope: CoreScope, cards: ClauseCard[]): void {
     const details = [groupingSummary(core)];
     if (core.groupBy.some((item) => item.kind === "rollup")) {
       details.push("ROLLUP starts with all its keys and drops one unit at a time from the right.");
+    }
+    if (core.groupBy.some((item) => item.kind === "cube")) {
+      details.push("CUBE includes or omits each unit independently. Keys in a tuple stay together.");
     }
     details.push("Comma-separated items combine every choice. Repeated sets can repeat rows.");
     details.push("An omitted key appears as NULL. GROUPING(key) distinguishes it from a NULL in the data.");

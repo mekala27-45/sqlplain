@@ -143,7 +143,7 @@ function groupName(scope: CoreScope, expr: Expr): string {
 }
 
 // A primary key can determine the other fields only if it survives every
-// subtotal. A rollup drops all of its keys at its last level.
+// subtotal. Both ROLLUP and CUBE include a level with no keys.
 function requiredKeys(scope: CoreScope): Set<string> {
   const required = new Set<string>();
   for (const item of scope.core.groupBy) {
