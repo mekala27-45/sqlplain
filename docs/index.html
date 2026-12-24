@@ -210,6 +210,9 @@
     .hero { animation: none; }
     * { transition: none !important; }
   }
+  .card, .clause, .suggestion > div { min-width: 0; overflow-wrap: anywhere; }
+  code { white-space: pre-wrap; overflow-wrap: anywhere; }
+  #sampleSchema { accent-color: var(--violet); }
 </style>
 </head>
 <body>
@@ -246,9 +249,10 @@
 
   <section class="card">
     <h2>Try a query</h2>
-    <p class="sub">Pick a preset or edit the SQL, then explain it. The full parser, schema checks, and evaluation set live in the repository; this page runs a compact version of the same checks in your browser.</p>
+    <p class="sub">Pick a preset or edit the SQL, then explain it. The CLI parser runs in your browser. Your query stays here and is never executed.</p>
     <div class="presets" id="presets"></div>
     <label class="sr-only" for="sqlInput">SQL query</label>
+    <label><input type="checkbox" id="sampleSchema"> Check names and types against the sample store (customers and orders)</label>
     <textarea id="sqlInput" spellcheck="false"></textarea>
     <div class="actions">
       <button class="primary" id="analyzeBtn" type="button">Explain this query</button>
@@ -285,8 +289,9 @@
   <a href="https://github.com/mekala27-45/sqlplain">View the sqlplain repository</a>
 </footer>
 
-<script>
-"use strict";
+<script type="module">
+import { analyzeSql } from "./engine/analyze.js";
+import { SAMPLE_SCHEMA } from "./engine/schema.js";
 
 var PRESETS = [
   {
@@ -307,263 +312,69 @@ var PRESETS = [
   }
 ];
 
+for (const op of ["ROLLUP", "CUBE"]) {
+  PRESETS.push({
+    name: op + " subtotals",
+    sql: "SELECT status, customer_id, SUM(total_cents) AS total\nFROM orders\nGROUP BY " +
+      op + "(status, customer_id)\nORDER BY status, customer_id\nLIMIT 50"
+  });
+}
+
 function esc(text) {
   return String(text)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 }
 
-function clauseCards(sql) {
-  var upper = sql.toUpperCase();
-  var cards = [];
-  function has(word) { return new RegExp("\\b" + word + "\\b").test(upper); }
-  if (has("WITH")) cards.push({ tag: "WITH", title: "Prepares named results first",
-    detail: "Each common table expression is a named intermediate result the main query reads like a table, keeping every step reviewable on its own.",
-    sql: "WITH ..." });
-  cards.push({ tag: "SELECT", title: has("DISTINCT") ? "Returns distinct rows" : "Returns one row per result",
-    detail: has("DISTINCT")
-      ? "Duplicate result rows collapse into one after every column is computed."
-      : "Each surviving row or group produces one result row with the listed columns.",
-    sql: (sql.match(/SELECT[\s\S]*?(?=\bFROM\b|$)/i) || ["SELECT ..."])[0].trim().replace(/\s+/g, " ") });
-  if (has("FROM")) {
-    var joins = (upper.match(/\bJOIN\b/g) || []).length;
-    cards.push({ tag: "FROM", title: joins ? "Combines sources with " + joins + " join" + (joins === 1 ? "" : "s") : "Reads one source",
-      detail: has("LEFT JOIN")
-        ? "A left join keeps every row from the left side and fills missing matches with NULL. A WHERE filter on the right side can quietly undo that."
-        : "Joins keep rows that match on both sides unless an outer join says otherwise.",
-      sql: (sql.match(/FROM[\s\S]*?(?=\bWHERE\b|\bGROUP\b|\bORDER\b|\bLIMIT\b|$)/i) || ["FROM ..."])[0].trim().replace(/\s+/g, " ") });
+function clearReport(message) {
+  for (const id of ["summaryText", "clauseGrid", "riskList", "suggestionList"]) {
+    document.getElementById(id).textContent = "";
   }
-  if (has("WHERE")) cards.push({ tag: "WHERE", title: "Filters rows before grouping",
-    detail: "A row survives only when the condition is true. Rows where it is unknown because of NULL are dropped, not kept.",
-    sql: (sql.match(/WHERE[\s\S]*?(?=\bGROUP\b|\bHAVING\b|\bORDER\b|\bLIMIT\b|$)/i) || ["WHERE ..."])[0].trim().replace(/\s+/g, " ") });
-  if (has("GROUP")) cards.push({ tag: "GROUP BY", title: "Collapses rows into groups",
-    detail: "Rows sharing the grouping columns become one result row, and aggregates are computed per group.",
-    sql: (sql.match(/GROUP BY[\s\S]*?(?=\bHAVING\b|\bORDER\b|\bLIMIT\b|$)/i) || ["GROUP BY ..."])[0].trim().replace(/\s+/g, " ") });
-  if (has("HAVING")) cards.push({ tag: "HAVING", title: "Filters groups after aggregation",
-    detail: "This runs after grouping, unlike WHERE which runs before. Aggregate conditions belong here.",
-    sql: (sql.match(/HAVING[\s\S]*?(?=\bORDER\b|\bLIMIT\b|$)/i) || ["HAVING ..."])[0].trim().replace(/\s+/g, " ") });
-  if (has("OVER")) cards.push({ tag: "WINDOW", title: "Calculates across related rows",
-    detail: "Window functions compute over a partition of related rows without collapsing them, so detail and ranking can sit side by side.",
-    sql: (sql.match(/\w+\([^)]*\)\s*OVER\s*\([^)]*\)/i) || ["OVER (...)"])[0].replace(/\s+/g, " ") });
-  if (has("ORDER")) cards.push({ tag: "ORDER BY", title: "Sorts the result",
-    detail: "Sorting happens after filtering and grouping. A unique final key makes the order deterministic.",
-    sql: (sql.match(/ORDER BY[\s\S]*?(?=\bLIMIT\b|$)/i) || ["ORDER BY ..."])[0].trim().replace(/\s+/g, " ") });
-  if (has("LIMIT")) cards.push({ tag: "LIMIT", title: "Caps the result size",
-    detail: has("ORDER")
-      ? "The cap keeps the first rows of a defined order."
-      : "With no ORDER BY, which rows make the cut is up to the engine.",
-    sql: (sql.match(/LIMIT\s+\d+/i) || ["LIMIT"])[0] });
-  return cards;
-}
-
-function findRisks(sql) {
-  var risks = [];
-  var upper = sql.toUpperCase();
-  function add(id, severity, title, message, fix) {
-    risks.push({ id: id, severity: severity, title: title, message: message, fix: fix });
-  }
-  if (/SELECT\s+(\w+\.)?\*/i.test(sql)) {
-    add("select-star", "medium", "SELECT * pulls every column",
-      "Including columns added later, and it hides which columns the caller depends on.",
-      "List the columns the caller actually needs.");
-  }
-  var fromPart = (sql.match(/FROM[\s\S]*?(?=\bWHERE\b|\bGROUP\b|\bORDER\b|\bLIMIT\b|$)/i) || [""])[0];
-  if (/FROM[^()]*,\s*\w+/i.test(fromPart) && !/\bJOIN\b/i.test(fromPart)) {
-    var linked = /WHERE[\s\S]*?\w+\.\w+\s*=\s*\w+\.\w+/i.test(sql);
-    if (linked) {
-      add("implicit-join", "low", "Join rule hides in WHERE",
-        "A later filter edit can delete the linking predicate and silently create a cartesian product.",
-        "Move the linking predicate into an explicit JOIN ... ON.");
-    } else {
-      add("cartesian-join", "high", "Cartesian join",
-        "Nothing connects the comma joined tables, so every row pairs with every row on the other side and counts multiply.",
-        "Add an equality predicate linking the tables, or write an explicit JOIN ... ON.");
-    }
-  }
-  if (/\bCROSS\s+JOIN\b/i.test(sql)) {
-    add("cartesian-join", "high", "Cross join pairs every row",
-      "Row counts multiply across the two sides, which is rarely the intent outside small lookup tables.",
-      "Add a join predicate, or keep it only for a deliberately tiny dimension.");
-  }
-  if (/=\s*NULL\b|<>\s*NULL\b|!=\s*NULL\b/i.test(sql)) {
-    add("null-comparison", "high", "Comparing to NULL with = or <>",
-      "NULL means unknown, so the comparison is never true and the condition matches no rows.",
-      "Check whether you want missing or present values before choosing an IS test.");
-  }
-  if (/\bNOT\s+IN\s*\(\s*SELECT/i.test(sql)) {
-    add("not-in-subquery", "medium", "NOT IN over a subquery",
-      "If the subquery returns even one NULL, NOT IN matches no rows at all. The failure is silent and data dependent.",
-      "Use NOT EXISTS, which handles NULLs row by row.");
-  }
-  if (/\b(LOWER|UPPER|DATE|TRIM|YEAR|MONTH)\s*\(\s*\w+\.\w+/i.test(sql)) {
-    add("function-on-column", "medium", "Function wraps a filtered column",
-      "A plain index on the column cannot answer the filter, so matching rows are found by scanning.",
-      "Rewrite as a range on the bare column, or add a functional index on the same expression.");
-  }
-  if (/CAST\s*\(\s*\w+\.\w+\s+AS/i.test(sql) || /\w+\.\w+\s*::/i.test(sql)) {
-    add("cast-on-column", "medium", "Cast wraps a column",
-      "Casting the column inside a filter forces a conversion per row and usually defeats a plain index.",
-      "Cast the compared value instead.");
-  }
-  if (/LIKE\s+'%/i.test(sql)) {
-    add("leading-wildcard-like", "medium", "LIKE pattern starts with %",
-      "A leading wildcard cannot use a plain index, so the engine scans and tests every row.",
-      "Anchor the pattern at the start, or use a trigram or full text index.");
-  }
-  var leftJoin = sql.match(/LEFT\s+JOIN\s+\w+\s+(?:AS\s+)?(\w+)/i);
-  if (leftJoin) {
-    var alias = leftJoin[1];
-    var wherePart = (sql.match(/WHERE[\s\S]*?(?=\bGROUP\b|\bORDER\b|\bLIMIT\b|$)/i) || [""])[0];
-    var filterRe = new RegExp("\\b" + alias + "\\.\\w+\\s*(=|<>|<|>|LIKE|IN)", "i");
-    if (filterRe.test(wherePart)) {
-      add("left-join-filtered", "medium", "WHERE filter undoes the LEFT JOIN",
-        "The condition rejects rows where the right side did not match, because NULL comparisons are not true. The left join behaves like an inner join.",
-        "Move the condition into ON to keep unmatched rows, or write INNER JOIN if dropping them is intended.");
-    }
-  }
-  var hasLimit = /\bLIMIT\b/i.test(sql);
-  var hasOrder = /\bORDER\s+BY\b/i.test(sql);
-  var aggregateOnly = /\b(COUNT|SUM|AVG|MIN|MAX)\s*\(/i.test(sql) && !/\bGROUP\s+BY\b/i.test(sql);
-  if (!hasLimit && !aggregateOnly) {
-    add("unbounded-result", "medium", "Nothing caps the result size",
-      "As tables grow, this returns more rows and slower responses with no code change.",
-      "Add a LIMIT sized for the caller, with ORDER BY so the kept rows are the intended ones.");
-  }
-  if (hasLimit && !hasOrder && !aggregateOnly) {
-    add("limit-without-order", "medium", "LIMIT without ORDER BY",
-      "The kept subset is arbitrary and can change after vacuuming, indexing, or a plan change.",
-      "Order by a deterministic key, ideally ending in a unique column.");
-  }
-  if (/\bDISTINCT\b/i.test(sql) && /\bJOIN\b/i.test(sql)) {
-    add("distinct-over-join", "info", "DISTINCT over a join",
-      "It often papers over duplicate rows the join produced and can hide a missing join predicate.",
-      "Confirm duplicates are expected, or fix the join so each row appears once.");
-  }
-  if (/\bUNION\b(?!\s+ALL)/i.test(sql)) {
-    add("union-dedupes", "info", "Plain UNION removes duplicates",
-      "Deduping across branches costs a sort or hash pass over the whole result.",
-      "Use UNION ALL when duplicates are impossible or acceptable.");
-  }
-  var order = { high: 0, medium: 1, low: 2, info: 3 };
-  risks.sort(function (a, b) { return order[a.severity] - order[b.severity]; });
-  return risks;
-}
-
-function suggestions(risks) {
-  var out = [];
-  var ids = {};
-  risks.forEach(function (r) { ids[r.id] = true; });
-  if (ids["null-comparison"]) {
-    out.push({ kind: "advisory", title: "Check the intended NULL test",
-      detail: "Use IS NULL or IS NOT NULL only if you intend to change which rows qualify." });
-  }
-  if (ids["implicit-join"]) {
-    out.push({ kind: "advisory", title: "Write the comma join as JOIN ... ON",
-      detail: "The linking predicate moves next to the join it belongs to, so a filter edit cannot delete it by accident." });
-  }
-  if (ids["unbounded-result"]) {
-    out.push({ kind: "advisory", title: "Cap the result with LIMIT 100",
-      detail: "The right cap depends on the caller, so it is suggested rather than applied." });
-  }
-  if (ids["select-star"]) {
-    out.push({ kind: "advisory", title: "Expand the star to named columns",
-      detail: "With a schema supplied, the full tool lists the exact columns. A schema change then stays a deliberate edit." });
-  }
-  if (ids["not-in-subquery"]) {
-    out.push({ kind: "advisory", title: "Prefer NOT EXISTS over NOT IN",
-      detail: "NOT EXISTS tests each row on its own, so a NULL inside cannot empty the whole result." });
-  }
-  if (ids["left-join-filtered"]) {
-    out.push({ kind: "advisory", title: "Decide where the left join filter belongs",
-      detail: "Moving it into ON keeps unmatched rows. Leaving it in WHERE drops them. Only the author knows the intent." });
-  }
-  if (ids["cartesian-join"]) {
-    out.push({ kind: "advisory", title: "Add the missing join predicate",
-      detail: "The linking keys cannot be guessed safely. Compare the foreign key with the primary key." });
-  }
-  if (ids["function-on-column"]) {
-    out.push({ kind: "advisory", title: "Filter on the bare column",
-      detail: "A range on the column itself is something a plain index can answer." });
-  }
-  return { list: out };
-}
-
-function summarize(sql, risks) {
-  var tables = [];
-  var fromMatch = sql.match(/FROM\s+([\w.]+)/i);
-  if (fromMatch) tables.push(fromMatch[1]);
-  var joinMatches = sql.match(/JOIN\s+([\w.]+)/gi) || [];
-  joinMatches.forEach(function (m) { tables.push(m.replace(/JOIN\s+/i, "")); });
-  var parts = [];
-  if (/\bWITH\b/i.test(sql)) parts.push("First it prepares named intermediate results.");
-  parts.push(tables.length
-    ? "It reads rows from " + tables.join(", ") + "."
-    : "It computes a result without reading a table.");
-  if (/\bWHERE\b/i.test(sql)) parts.push("Only rows passing the WHERE filter survive, and rows where the condition is unknown because of NULL are dropped.");
-  if (/\bGROUP\s+BY\b/i.test(sql)) parts.push("Surviving rows collapse into groups, one result row per group.");
-  if (/\bHAVING\b/i.test(sql)) parts.push("Groups are then filtered by the HAVING condition.");
-  if (/\bOVER\b/i.test(sql)) parts.push("Window calculations run across related rows without collapsing them.");
-  if (/\bORDER\s+BY\b/i.test(sql)) parts.push("Rows come back in a defined order.");
-  var limit = sql.match(/LIMIT\s+(\d+)/i);
-  if (limit) parts.push("At most " + limit[1] + " rows are returned.");
-  else parts.push("Nothing caps how many rows come back.");
-  if (risks.length === 0) parts.push("No risk flags fired on this query.");
-  return parts.join(" ");
+  setStats(null, 0, 0, 0, 0);
+  document.getElementById("statusLine").textContent = message;
 }
 
 function analyze() {
-  var sql = document.getElementById("sqlInput").value.trim();
-  var status = document.getElementById("statusLine");
-  if (!sql) {
-    status.textContent = "Paste a SELECT query first.";
-    return;
+  const sql = document.getElementById("sqlInput").value;
+  const schema = document.getElementById("sampleSchema").checked ? SAMPLE_SCHEMA : null;
+  if (!sql.trim()) return clearReport("Enter a SELECT query.");
+  let result;
+  try {
+    result = analyzeSql(sql, schema);
+  } catch (error) {
+    const at = error.span ? " at line " + error.span.line + ", column " + error.span.column : "";
+    return clearReport(error.kind ? error.kind + at + ": " + error.message : "Unable to analyze this query.");
   }
-  if (!/^\s*(SELECT|WITH)\b/i.test(sql)) {
-    status.textContent = "Refused: sqlplain reads SELECT queries only. Writes are never half explained.";
-    document.getElementById("summaryText").textContent =
-      "That statement is outside the supported SELECT subset, so it is refused by name instead of guessed at.";
-    document.getElementById("clauseGrid").innerHTML = "";
-    document.getElementById("riskList").innerHTML =
-      '<div class="risk high"><span class="pill">refused</span><h3>Unsupported statement</h3>' +
-      "<p>Only SELECT queries are explained. A write or schema change needs a different review path.</p></div>";
-    document.getElementById("suggestionList").innerHTML = "";
-    setStats(0, 0, 1, 1, 0);
-    return;
-  }
-  status.textContent = "";
-  var cards = clauseCards(sql);
-  var risks = findRisks(sql);
-  var sugg = suggestions(risks);
-  var cost = risks.reduce(function (sum, r) {
-    return sum + ({ high: 25, medium: 12, low: 5, info: 1 })[r.severity];
-  }, 0);
-  var score = Math.max(0, 100 - cost);
-  var high = risks.filter(function (r) { return r.severity === "high"; }).length;
-  setStats(score, cards.length, risks.length, high, sugg.list.length);
-
-  document.getElementById("summaryText").textContent = summarize(sql, risks);
+  const { risks, score, rewrites } = result;
+  const cards = result.explanation.clauses;
+  const high = risks.filter(r => r.severity === "high").length;
+  setStats(score, cards.length, risks.length, high, rewrites.suggestions.length);
+  document.getElementById("statusLine").textContent = risks.length + " risk flags. " +
+    (schema ? "Checked against the sample store." : "No schema selected.");
+  document.getElementById("summaryText").textContent = result.explanation.summary;
   document.getElementById("clauseGrid").innerHTML = cards.map(function (card) {
-    return '<article class="clause"><span class="tag">' + esc(card.tag) + "</span>" +
+    return '<article class="clause"><span class="tag">' + esc(card.scope + " · " + card.clause) + "</span>" +
       "<h3>" + esc(card.title) + "</h3><p>" + esc(card.detail) + "</p>" +
       "<code>" + esc(card.sql) + "</code></article>";
   }).join("");
   document.getElementById("riskList").innerHTML = risks.length === 0
-    ? '<div class="clean">No risks found. This query is bounded, joined on explicit predicates, and free of the classic NULL traps.</div>'
+    ? '<div class="clean">No flags from the selected checks.</div>'
     : risks.map(function (risk) {
         return '<article class="risk ' + risk.severity + '"><span class="pill">' + risk.severity + "</span>" +
-          "<h3>" + esc(risk.title) + "</h3><p>" + esc(risk.message) + "</p>" +
+          "<h3>" + esc(risk.id) + " · " + esc(risk.clause) + "</h3><p>" + esc(risk.message) + "</p><code>" + esc(risk.evidence) + "</code>" +
           '<p class="fix"><strong>Fix:</strong> ' + esc(risk.fix) + "</p></article>";
       }).join("");
-  document.getElementById("suggestionList").innerHTML = sugg.list.length === 0
+  document.getElementById("suggestionList").innerHTML = rewrites.suggestions.length === 0
     ? '<p style="color:var(--muted)">No rewrite suggestions from this preview.</p>'
-    : sugg.list.map(function (s) {
-        return '<div class="suggestion"><span class="kind ' + s.kind + '">' + s.kind + "</span>" +
-          "<div><strong>" + esc(s.title) + "</strong><p>" + esc(s.detail) + "</p></div></div>";
+    : rewrites.suggestions.map(function (s) {
+        return '<div class="suggestion"><span class="kind ' + (s.safe ? "safe" : "advisory") + '">' + (s.safe ? "safe" : "advisory") + "</span>" +
+          "<div><strong>" + esc(s.title) + "</strong><p>" + esc(s.rationale) + "</p><code>" + esc(s.before) + " → " + esc(s.after) + "</code></div></div>";
       }).join("");
 }
 
 function setStats(score, clauses, risks, high, rewrites) {
-  document.getElementById("scoreValue").textContent = score;
+  document.getElementById("scoreValue").textContent = score ?? "–";
+  score ??= 0;
   document.getElementById("scoreRing").style.setProperty("--pct", score);
   document.getElementById("scoreRing").style.background =
     "conic-gradient(" + (score >= 80 ? "var(--mint)" : score >= 50 ? "var(--amber)" : "var(--rose)") +
@@ -589,6 +400,11 @@ PRESETS.forEach(function (preset, index) {
   presetsEl.appendChild(btn);
 });
 document.getElementById("sqlInput").value = PRESETS[0].sql;
+document.getElementById("sampleSchema").addEventListener("change", analyze);
+document.getElementById("sqlInput").addEventListener("input", () => {
+  presetsEl.querySelectorAll("button").forEach(b => b.classList.remove("active"));
+  clearReport("Query changed. Run the explanation to refresh.");
+});
 document.getElementById("analyzeBtn").addEventListener("click", analyze);
 analyze();
 </script>
