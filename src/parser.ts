@@ -6,7 +6,7 @@
 // than no explanation at all.
 
 import type {
-  Cte, Expr, FromClause, GroupItem, JoinClause, JoinType, OrderItem, Query,
+  Cte, Expr, FromClause, GroupItem, Grouping, JoinClause, JoinType, OrderItem, Query,
   SelectCore, SelectItem, TableRef, WindowDef,
 } from "./ast.ts";
 import { SqlRefusal, tokenize, unquoteIdentifier, unquoteString, UNSUPPORTED_STARTERS } from "./tokenizer.ts";
@@ -308,14 +308,14 @@ class Parser {
 
   // These are contextual words. A column named rollup or a quoted function
   // is still an ordinary expression outside the grouping syntax.
-  private groupingKind(offset = 0): "rollup" | "groupingSets" | null {
+  private groupingKind(offset = 0): Grouping["kind"] | null {
     const first = this.peek(offset), second = this.peek(offset + 1);
     if (first.kind !== "identifier") return null;
     if (first.upper === "GROUPING" && second.kind === "identifier" && second.upper === "SETS") {
       return "groupingSets";
     }
     if (second.text !== "(") return null;
-    if (first.upper === "CUBE") this.refuse("GROUP BY CUBE is outside the supported subset.");
+    if (first.upper === "CUBE") return "cube";
     return first.upper === "ROLLUP" ? "rollup" : null;
   }
 

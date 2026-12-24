@@ -33,7 +33,7 @@ when column types and relationships matter.
 - Common table expressions, including recursive ones
 - Aggregates with GROUP BY and HAVING, window functions with
   PARTITION BY, ORDER BY, frames, and named WINDOW definitions
-- ROLLUP, GROUPING SETS, composite rollup keys and grand totals
+- ROLLUP, CUBE, GROUPING SETS, composite rollup keys and grand totals
 - UNION, INTERSECT, and EXCEPT, with trailing ORDER BY and LIMIT
   applied to the combined result
 - Quoted identifiers, string escapes, and comments
@@ -62,6 +62,11 @@ for those same three levels. Use `GROUP BY status, ROLLUP(customer_id)`
 to keep status in every group and omit the overall total. SQLPlain keeps
 repeated sets and preserves SELECT DISTINCT because two levels can
 produce identical values.
+
+Use `GROUP BY CUBE(status, customer_id)` for all four combinations.
+Compared with the rollup above, this adds totals per customer across
+all statuses. A tuple counts as one unit, so `CUBE((country, city), year)`
+also gives four sets. Country and city always appear or disappear together.
 
 ## Risk flags
 
@@ -269,7 +274,7 @@ More detail in [docs/architecture.md](docs/architecture.md).
 
 ## Limits
 
-- CUBE and grouping operations nested inside other grouping operations
+- Grouping operations nested inside other grouping operations
   are outside the supported subset. The analyzer counts grouping sets
   without checking an engine's limit on how many it can execute.
 - One SELECT statement at a time. Dialect specific syntax such as

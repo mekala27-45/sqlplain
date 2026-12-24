@@ -39,9 +39,9 @@ export const EVAL_CASES: EvalCase[] = [
     useSchema: false, refusal: "invalid",
   },
   {
-    name: "unsupported cube after a plain key",
+    name: "cube after a plain key",
     sql: "SELECT COUNT(*) FROM orders GROUP BY customer_id, CUBE(status)",
-    useSchema: false, refusal: "unsupported",
+    useSchema: true, expectedRisks: ["unbounded-result"], summaryIncludes: "2 grouping sets",
   },
   {
     name: "clean bounded join",

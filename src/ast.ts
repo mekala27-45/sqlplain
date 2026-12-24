@@ -74,13 +74,13 @@ export interface WindowDef {
   frame: string | null;
 }
 
-// One ROLLUP unit may contain several expressions that disappear together.
+// One ROLLUP or CUBE unit may contain several expressions that disappear together.
 // GROUPING SETS alternatives retain order, repetitions and the empty set.
-export type Grouping = { kind: "rollup" | "groupingSets"; groups: Expr[][] };
+export type Grouping = { kind: "rollup" | "cube" | "groupingSets"; groups: Expr[][] };
 export type GroupItem = Expr | Grouping;
 
 export function isGrouping(item: GroupItem): item is Grouping {
-  return item.kind === "rollup" || item.kind === "groupingSets";
+  return item.kind === "rollup" || item.kind === "cube" || item.kind === "groupingSets";
 }
 
 export function groupExpressions(items: GroupItem[]): Expr[] {
@@ -92,9 +92,9 @@ export function renderGroupBy(items: GroupItem[]): string {
     if (!isGrouping(item)) return renderExpr(item);
     const units = item.groups.map((keys) => {
       const sql = keys.map((key) => renderExpr(key)).join(", ");
-      return item.kind === "rollup" && keys.length === 1 ? sql : `(${sql})`;
+      return item.kind !== "groupingSets" && keys.length === 1 ? sql : `(${sql})`;
     });
-    return `${item.kind === "rollup" ? "ROLLUP" : "GROUPING SETS"} (${units.join(", ")})`;
+    return `${item.kind === "groupingSets" ? "GROUPING SETS" : item.kind.toUpperCase()} (${units.join(", ")})`;
   }).join(", ");
 }
 
